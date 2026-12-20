@@ -14,6 +14,23 @@ Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home
 
 ---
 
+## What You Can Do
+
+Once connected, Gemini (including Gemini Neon) acts as a live coding and shell agent directly inside your Termux workspace—no PC required:
+
+* **Full coding agent on Android:** Browse repositories, search with regex, read targeted line slices, apply small `edit_file` patches, and run builds or tests in a loop.
+* **End-to-end Git & GitHub workflow:** Inspect diffs, stage changes, commit, create repositories, and push via `git` and `gh` directly from chat.
+* **Shell & workspace maintenance:** Run scripts, audit storage usage, clean up build caches or temp folders, and organize files across your projects.
+* **Uses your existing Gemini subscription:** No extra API keys or per-token billing—runs through Gemini's official Custom Connectors (counting against your normal Gemini usage limits, which the built-in token caps help stretch).
+
+### Practical Limits
+
+* **Ubuntu `proot` shell context:** `run_command` executes inside Ubuntu `proot`, so native Termux package manager commands (`pkg install` / `pkg uninstall`) still need to be run in Termux directly.
+* **Non-interactive commands only:** Works great for compilers, scripts, `git`, `gh`, and CLI tools—not interactive TUIs (`vim`, `nano`, `htop`).
+* **On-demand only:** Tools only work while `agy-start` is active; run `agy-stop` or close Termux anytime to cut access immediately.
+
+---
+
 ## Prerequisites
 
 1. **Android device** (no root required) with Termux installed (use the GitHub or F-Droid build, not the outdated Play Store version).
