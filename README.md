@@ -119,11 +119,29 @@ Running an MCP server in a long chat can chew through context and usage limits i
 
 ## Privacy & Security
 
-* **Off means zero access:** Tools only run when you prompt Gemini *and* `agy-start` is active. Run `agy-stop` (or close Termux) when you're done.
-* **Protected folders:** `apply_patches.py` enforces `AGY_AT_HOME_HIDDEN` in workspace mode so file tools (`list_files`, `read_file`, `write_file`, `edit_file`, `search`) refuse to touch your configured hidden folders (default: `.ssh`, `.android`, `.gnupg`, `.aws`, `.config/gh`).
-* **Customizing hidden folders or workspace:** Edit `~/.config/gemini-neon-termux/config.env`, then run `agy-stop && agy-start`.
-* **Termux `proot` caveat:** Unlike desktop Linux (`bubblewrap`), Android `proot` cannot kernel-sandbox `run_command` to a single directory—shell commands run with the same filesystem visibility as Termux. If you want to review every shell command before it executes, keep **Ask every time** enabled for `run_command` in Gemini instead of "Always allow".
-* **Android app isolation:** Unrooted Termux cannot access other Android apps' private data (banking apps, messaging apps, browser cookies, etc.).
+No AI agent with shell access is 100% risk-free. Here is an honest breakdown of what this setup protects and where real risks remain.
+
+### What Is Safe
+
+* **Google account / ToS safety:** Uses Gemini's official **Custom Connectors (MCP)** rather than headless browser automation or cookie scraping.
+* **Android app isolation:** Unrooted Termux cannot access other Android apps' private data (banking apps, messaging apps, browser passwords/cookies, etc.).
+* **OAuth 2.1 + brute-force lockout:** Connecting requires your random 24-character passphrase, and upstream `agy-at-home` locks out logins after 10 failed attempts in 15 minutes.
+* **Off means zero access:** Tools only work while `agy-start` is running. Running `agy-stop` or closing Termux shuts down both the MCP server and the ngrok tunnel immediately.
+* **Protected folders (file tools):** `apply_patches.py` enforces `AGY_AT_HOME_HIDDEN` in workspace mode so file tools (`list_files`, `read_file`, `write_file`, `edit_file`, `search`) refuse to access configured sensitive paths (default: `.ssh`, `.android`, `.gnupg`, `.aws`, `.config/gh`). Edit `~/.config/gemini-neon-termux/config.env` and restart to customize them.
+
+### Real Risks to Know
+
+* **`run_command` is not kernel-sandboxed on Android:** On desktop Linux, `agy-at-home` uses `bubblewrap` to lock shell commands to one folder. Android `proot` cannot enforce that kernel sandbox—so while `AGY_AT_HOME_HIDDEN` blocks the **file tools**, a bash command in `run_command` still has the same filesystem visibility as Termux (including `/sdcard` if you previously ran `termux-setup-storage`).
+* **Prompt injection from untrusted repos:** If Gemini reads a malicious file, issue, or script from an untrusted repository while `run_command` is set to **Always allow**, hidden instructions could trick it into running destructive commands or reading local credentials (such as `~/.ssh` or `~/.config/gh`).
+* **AI mistakes:** Even without an attacker, an AI can accidentally run a bad `rm`, overwrite uncommitted changes, or break a config file.
+* **Public tunnel exposure:** While `agy-start` is active, your static ngrok URL is publicly reachable on the internet, and ngrok terminates TLS on its servers (standard for managed tunnels).
+
+### Recommended Safety Habits
+
+1. **Keep `run_command` on "Ask every time"** when working on untrusted repos or near sensitive files.
+2. **Run `agy-stop` when you're done** instead of leaving the tunnel open 24/7.
+3. **Commit or back up important work** before letting the agent run bulk edits or cleanup commands.
+4. **Skip `termux-setup-storage`** if you don't need Termux (or shell commands) to access `/sdcard`.
 
 ---
 
