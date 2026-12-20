@@ -1,0 +1,134 @@
+# gemini-neon-termux
+
+**Connect Gemini (including Gemini Neon) to your Android Termux workspace over official MCP—no root, no PC, no rotating URLs, and built-in token-saving guardrails.**
+
+Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home), tailored specifically for **Android + Termux**:
+
+* **Zero browser-automation risk:** Uses Gemini's official **Custom Connectors (MCP)**—no headless Chrome/CDP bot driving `gemini.google.com`.
+* **Zero Chromium bloat:** Skips desktop `agent-browser` / Chromium downloads (saves ~410 MB on your phone or tablet).
+* **Connect once, never copy-paste again:** Uses a free static `ngrok` dev domain instead of rotating `trycloudflare.com` links. Close Termux whenever you want; next time you run `agy-start`, Gemini reconnects automatically.
+* **Built-in token-saving guardrails:** Automatically caps verbose tool outputs so a single log dump or directory listing won't burn through your Gemini context window or usage quota.
+* **Privacy guardrails:** Enforces blocked/hidden folders (`.ssh`, `.android`, keystores, etc.) in workspace mode so file tools stay out of sensitive paths.
+
+> **Disclaimer:** Not affiliated with or endorsed by Google, ngrok, or Termux.
+
+---
+
+## Prerequisites
+
+1. **Android device** (no root required) with Termux installed (use the GitHub or F-Droid build, not the outdated Play Store version).
+2. A free **ngrok** account (`dashboard.ngrok.com`, no credit card needed for HTTP static dev domains).
+3. A **Google account** with **Custom Connectors** enabled at `gemini.google.com/customize/connectors`.
+
+---
+
+## Quick Start (5 Minutes)
+
+### 1. Grab your free ngrok Authtoken & Static Domain
+
+1. Sign up or log in at `dashboard.ngrok.com`.
+2. Under **Your Authtoken**, copy your personal authtoken.
+3. Under **Domains**, copy your free permanent dev domain (e.g. `your-random-name.ngrok-free.dev`). ngrok creates one automatically for every new account.
+
+### 2. Install in Termux
+
+```bash
+pkg update && pkg install -y git
+git clone https://github.com/delusional-png/gemini-neon-termux.git
+cd gemini-neon-termux
+chmod +x install.sh
+./install.sh
+```
+
+The installer will:
+1. Install Ubuntu inside `proot-distro` (if not already present).
+2. Create an isolated `agy` user, install `uv`, clone `agy-at-home` (MCP server only), and install `ngrok`.
+3. Apply the token-saving and privacy patches to `server.py`.
+4. Prompt for your ngrok authtoken, static domain, workspace folder, and protected folders (stored locally in `~/.config/gemini-neon-termux/config.env`—never committed to git).
+5. Install `agy-start`, `agy-stop`, and `agy-status` commands into Termux.
+
+### 3. Start the server and connect Gemini (one time only)
+
+```bash
+agy-start
+```
+
+It will print your permanent **MCP Server URL** and **Passphrase**:
+
+```text
+MCP Server URL : https://your-name.ngrok-free.dev/mcp
+Passphrase     : <24-char-random-passphrase>
+```
+
+Now connect it in Gemini **once**:
+1. Open `gemini.google.com/customize/connectors`.
+2. Tap **`+ Custom`** and paste your **MCP Server URL**.
+3. When the ngrok free-tier warning screen (`ERR_NGROK_6024`) appears during OAuth, tap **Visit Site**. *(You only see this once in the browser—Gemini's backend API calls bypass it automatically.)*
+4. Paste your **Passphrase**, tap **Authorize**, name the connector (e.g. `Termux MCP`), and tap **Connect**.
+
+---
+
+## Everyday Usage
+
+You do **not** need to keep Termux awake in the background. Close Termux whenever you're done; your Gemini connector stays saved permanently.
+
+```bash
+agy-start    # Start the MCP server + static ngrok tunnel
+agy-status   # Check status, URL, passphrase, and recent logs
+agy-stop     # Stop the MCP server + tunnel cleanly
+```
+
+### Optional: One-tap Home Screen Button (Termux:Widget)
+
+If you have **Termux:Widget** installed, `./install.sh` can drop `Start-Gemini-MCP.sh` and `Stop-Gemini-MCP.sh` into `~/.shortcuts/` so you can start or stop the bridge directly from your home screen.
+
+---
+
+## Token-Saving Guardrails
+
+Running an MCP server in a long chat can chew through context and usage limits if a tool dumps a 50,000-character build log or a 2,000-line file. `apply_patches.py` applies these defaults automatically to `agy-at-home/server/server.py`:
+
+| Setting | Upstream Default | Patched Default |
+| :--- | :--- | :--- |
+| `run_command` max output | `30,000` chars | **`12,000` chars** (keeps head + tail) |
+| `read_file` default slice | `2,000` lines | **`300` lines** |
+| `list_files` depth / cap | depth `3` / `1,000` items | **depth `2` / `200` items** |
+| `search` default matches | `200` matches | **`50` matches** |
+| Server prompt instructions | Standard | Instructs Gemini to search before reading and filter verbose shell output |
+
+**Tip:** Start a fresh Gemini chat whenever you switch repos or tasks so earlier file reads and command outputs aren't re-sent on every turn.
+
+---
+
+## Privacy & Security
+
+* **Off means zero access:** Tools only run when you prompt Gemini *and* `agy-start` is active. Run `agy-stop` (or close Termux) when you're done.
+* **Protected folders:** `apply_patches.py` enforces `AGY_AT_HOME_HIDDEN` in workspace mode so file tools (`list_files`, `read_file`, `write_file`, `edit_file`, `search`) refuse to touch your configured hidden folders (default: `.ssh`, `.android`, `.gnupg`, `.aws`, `.config/gh`).
+* **Customizing hidden folders or workspace:** Edit `~/.config/gemini-neon-termux/config.env`, then run `agy-stop && agy-start`.
+* **Termux `proot` caveat:** Unlike desktop Linux (`bubblewrap`), Android `proot` cannot kernel-sandbox `run_command` to a single directory—shell commands run with the same filesystem visibility as Termux. If you want to review every shell command before it executes, keep **Ask every time** enabled for `run_command` in Gemini instead of "Always allow".
+* **Android app isolation:** Unrooted Termux cannot access other Android apps' private data (banking apps, messaging apps, browser cookies, etc.).
+
+---
+
+## Troubleshooting
+
+* **`ERR_NGROK_6024` during OAuth:** Normal on ngrok's free tier. Tap **Visit Site** to proceed to the passphrase screen.
+* **"An app with this name is already connected":** Delete/disconnect the old connector card in `gemini.google.com/customize/connectors` first, then add the new one.
+* **Server won't come online:** Run `agy-status` or inspect `~/ngrok.log` and `~/agy_mcp.log`. Double-check that you pasted your real ngrok authtoken (not a placeholder) and exact static domain.
+* **Re-applying patches after updating `agy-at-home`:**
+  ```bash
+  proot-distro login ubuntu -- su - agy -c "cd ~/agy-at-home && git pull"
+  python3 apply_patches.py
+  agy-stop && agy-start
+  ```
+
+---
+
+## Credits
+
+* Core MCP server & OAuth 2.1 implementation: [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home)
+* Static HTTPS tunneling: ngrok
+
+## License
+
+MIT — see [LICENSE](LICENSE).

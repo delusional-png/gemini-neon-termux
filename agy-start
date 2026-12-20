@@ -1,0 +1,73 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  echo "Error: Config not found at $CONFIG_FILE. Run ./install.sh first." >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+
+PORT="${AGY_MCP_PORT:-8791}"
+PUBLIC_URL="https://${NGROK_DOMAIN}"
+NGROK_LOG="$HOME/ngrok.log"
+AGY_LOG="$HOME/agy_mcp.log"
+
+# Build colon-separated hidden paths list
+HIDDEN_COLON=""
+IFS=',' read -ra PARTS <<< "${HIDDEN_FOLDERS:-}"
+for p in "${PARTS[@]}"; do
+  p="$(echo "$p" | xargs)"
+  [[ -z "$p" ]] && continue
+  if [[ "$p" == /* ]]; then
+    full="$p"
+  else
+    full="${WORKSPACE_DIR%/}/$p"
+  fi
+  HIDDEN_COLON="${HIDDEN_COLON:+${HIDDEN_COLON}:}${full}"
+done
+
+port_open() {
+  python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.4); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1])))==0 else 1)" "$1"
+}
+
+if port_open "$PORT" && port_open 4040; then
+  echo "Gemini MCP is already running."
+else
+  pkill -f "ngrok http" 2>/dev/null || true
+  pkill -f "agy-at-home/server" 2>/dev/null || true
+  pkill -f "uv run server.py" 2>/dev/null || true
+  sleep 0.5
+
+  echo "Starting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
+  nohup proot-distro login ubuntu -- su - agy -c \
+    "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout" \
+    >"$NGROK_LOG" 2>&1 </dev/null &
+
+  echo "Starting agy-at-home MCP server..."
+  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" uv run server.py"
+  nohup proot-distro login ubuntu -- su - agy -c "$INNER_CMD" \
+    >"$AGY_LOG" 2>&1 </dev/null &
+
+  for _ in $(seq 1 30); do
+    if port_open "$PORT" && port_open 4040; then
+      break
+    fi
+    sleep 0.5
+  done
+fi
+
+if port_open "$PORT" && port_open 4040; then
+  PASS="$(proot-distro login ubuntu -- su - agy -c "find ~ -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1" || true)"
+  echo ""
+  echo "Gemini MCP is ONLINE"
+  echo "  MCP Server URL : ${PUBLIC_URL}/mcp"
+  echo "  Passphrase     : ${PASS:-"(not generated yet - check ~/agy_mcp.log)"}"
+  echo "  Workspace      : ${WORKSPACE_DIR}"
+  echo "  Logs           : ~/ngrok.log & ~/agy_mcp.log"
+else
+  echo "Error: Server or ngrok did not come online in time." >&2
+  echo "Check ~/ngrok.log and ~/agy_mcp.log for details." >&2
+  exit 1
+fi

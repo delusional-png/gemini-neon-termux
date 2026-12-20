@@ -1,0 +1,8 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+pkill -f "ngrok http" 2>/dev/null || true
+pkill -f "agy-at-home/server" 2>/dev/null || true
+pkill -f "uv run server.py" 2>/dev/null || true
+
+echo "Stopped Gemini MCP server and ngrok tunnel."
