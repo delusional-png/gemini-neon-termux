@@ -59,7 +59,10 @@ else
 
   echo "Starting agy-at-home MCP server..."
   HANDOFF_VAL="${HANDOFF_MODE:-0}"
-  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${HANDOFF_VAL}\" exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
+  EXTRA_ENV=""
+  [[ -d "$HOME/.config/gh" ]] && EXTRA_ENV+=" GH_CONFIG_DIR=\"${HOME}/.config/gh\""
+  [[ -f "$HOME/.gitconfig" ]] && EXTRA_ENV+=" GIT_CONFIG_GLOBAL=\"${HOME}/.gitconfig\""
+  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${HANDOFF_VAL}\"${EXTRA_ENV} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
   nohup proot-distro login ubuntu -- su - agy -c "$INNER_CMD" \
     >"$AGY_LOG" 2>&1 </dev/null &
 
