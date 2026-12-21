@@ -145,6 +145,16 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ---
 
+## Updates
+
+### 2026-12-21
+* **Upstream `agy-at-home` `bwrap` compatibility:** `apply_patches.py` now automatically patches out the mandatory `bwrap` check on Android `proot` and falls back to `/bin/bash -lc` in `run_command`.
+* **`proot-distro 5.11.0+` support:** Fixed Ubuntu detection and `apply_patches.py` execution to work with both `containers/` and legacy `installed-rootfs/` layouts.
+* **Best-effort `proot` shell guard:** Added a lightweight regex blocklist in `run_command` to catch destructive `rm -rf` targets, `mkfs`/`dd if=`, and direct references to sensitive credential paths.
+* **Smoother first-time installs:** `install.sh` now runs `pkg upgrade -y` (preventing `libcrypto.so.4` link errors on older Termux installs) and auto-strips pasted `ngrok config add-authtoken ` prefixes.
+
+---
+
 ## Troubleshooting
 
 * **`ERR_NGROK_6024` during OAuth:** Normal on ngrok's free tier. Tap **Visit Site** to proceed to the passphrase screen.
