@@ -8,9 +8,14 @@ import pathlib
 import py_compile
 import sys
 
-DEFAULT_SERVER = pathlib.Path(
-    "/data/data/com.termux/files/usr/var/lib/proot-distro/installed-rootfs/ubuntu/home/agy/agy-at-home/server/server.py"
-)
+DEFAULT_SERVERS = [
+    pathlib.Path(
+        "/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/home/agy/agy-at-home/server/server.py"
+    ),
+    pathlib.Path(
+        "/data/data/com.termux/files/usr/var/lib/proot-distro/installed-rootfs/ubuntu/home/agy/agy-at-home/server/server.py"
+    ),
+]
 PROOT_SERVER = pathlib.Path("/home/agy/agy-at-home/server/server.py")
 
 
@@ -19,8 +24,9 @@ def find_server_py() -> pathlib.Path:
         return pathlib.Path(sys.argv[1])
     if PROOT_SERVER.exists():
         return PROOT_SERVER
-    if DEFAULT_SERVER.exists():
-        return DEFAULT_SERVER
+    for candidate in DEFAULT_SERVERS:
+        if candidate.exists():
+            return candidate
     sys.exit("Error: Could not find agy-at-home/server/server.py. Pass its path as an argument.")
 
 
@@ -44,7 +50,52 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_check, new_check, 1)
         applied.append("enforce HIDDEN in workspace mode")
 
-    # 2. Token-saving caps & compact-output instructions
+    # 2. Android proot compatibility: fallback when bwrap is unavailable
+    old_bwrap = 'BWRAP = system_binary("bwrap")'
+    new_bwrap = 'BWRAP = None  # Android proot cannot run bubblewrap user namespaces'
+    if old_bwrap in src:
+        src = src.replace(old_bwrap, new_bwrap, 1)
+        applied.append("proot bwrap fallback (BWRAP=None)")
+
+    old_run = (
+        "    if FULL:\n"
+        "        argv, workdir = full_sandbox_argv(command, resolve(cwd)), None\n"
+        "    else:\n"
+        "        argv, workdir = sandbox_argv(command), None"
+    )
+    new_run = (
+        "    if BWRAP is None:\n"
+        '        argv, workdir = ["/bin/bash", "-lc", command], resolve(cwd)\n'
+        "    elif FULL:\n"
+        "        argv, workdir = full_sandbox_argv(command, resolve(cwd)), None\n"
+        "    else:\n"
+        "        argv, workdir = sandbox_argv(command), None"
+    )
+    if "if BWRAP is None:" not in src and old_run in src:
+        src = src.replace(old_run, new_run, 1)
+        applied.append("proot bash fallback in run_command")
+
+    # 3. Best-effort proot safety guard for run_command
+    guard_marker = "# --- PROOT_SAFETY_GUARD ---"
+    guard_anchor = "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
+    if guard_marker not in src and guard_anchor in src:
+        guard_block = (
+            "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
+            "    # --- PROOT_SAFETY_GUARD ---\n"
+            "    _blocked_patterns = [\n"
+            r'        r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
+            r'        r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
+            r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|ngrok\.yml|passphrase)",' + "\n"
+            r'        r"(\bmkfs\b|\bdd\s+if=)",' + "\n"
+            "    ]\n"
+            "    for _pat in _blocked_patterns:\n"
+            "        if re.search(_pat, command):\n"
+            '            raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
+        )
+        src = src.replace(guard_anchor, guard_block, 1)
+        applied.append("proot safety guard in run_command")
+
+    # 4. Token-saving caps & compact-output instructions
     replacements = [
         ("MAX_OUTPUT = 30_000", "MAX_OUTPUT = 12_000", "MAX_OUTPUT=12_000"),
         (

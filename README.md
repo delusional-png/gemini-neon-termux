@@ -50,7 +50,7 @@ Once connected, Gemini (including Gemini Neon) acts as a live coding and shell a
 ### 2. Install in Termux
 
 ```bash
-pkg update && pkg install -y git
+pkg upgrade -y && pkg install -y git
 git clone https://github.com/delusional-png/gemini-neon-termux.git
 cd gemini-neon-termux
 chmod +x install.sh
@@ -127,7 +127,7 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 * **Android app isolation:** Unrooted Termux cannot access other Android apps' private data (banking apps, messaging apps, browser passwords/cookies, etc.).
 * **OAuth 2.1 + brute-force lockout:** Connecting requires your random 24-character passphrase, and upstream `agy-at-home` locks out logins after 10 failed attempts in 15 minutes.
 * **Off means zero access:** Tools only work while `agy-start` is running. Running `agy-stop` or closing Termux shuts down both the MCP server and the ngrok tunnel immediately.
-* **Protected folders (file tools):** `apply_patches.py` enforces `AGY_AT_HOME_HIDDEN` in workspace mode so file tools (`list_files`, `read_file`, `write_file`, `edit_file`, `search`) refuse to access configured sensitive paths (default: `.ssh`, `.android`, `.gnupg`, `.aws`, `.config/gh`). Edit `~/.config/gemini-neon-termux/config.env` and restart to customize them.
+* **Protected folders (file tools) + best-effort shell guard:** `apply_patches.py` enforces `AGY_AT_HOME_HIDDEN` in workspace mode so file tools (`list_files`, `read_file`, `write_file`, `edit_file`, `search`) refuse to access configured sensitive paths (default: `.ssh`, `.android`, `.gnupg`, `.aws`, `.config/gh`). It also patches `server.py` for Android `proot` compatibility (replacing `bwrap`, which requires kernel user namespaces unavailable in unrooted `proot`) and adds a lightweight regex blocklist in `run_command` to catch destructive `rm -rf` targets and direct references to sensitive credential paths. Edit `~/.config/gemini-neon-termux/config.env` and restart to customize hidden folders.
 
 ### Real Risks to Know
 
@@ -153,7 +153,7 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 * **Re-applying patches after updating `agy-at-home`:**
   ```bash
   proot-distro login ubuntu -- su - agy -c "cd ~/agy-at-home && git pull"
-  python3 apply_patches.py
+  proot-distro login ubuntu -- python3 - < ~/gemini-neon-termux/apply_patches.py
   agy-stop && agy-start
   ```
 

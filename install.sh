@@ -10,12 +10,13 @@ if [[ ! -d "/data/data/com.termux" ]]; then
   exit 1
 fi
 
-echo "==> 1/6 Installing Termux prerequisites..."
+echo "==> 1/6 Updating Termux packages and installing prerequisites..."
 pkg update -y
+pkg upgrade -y -o Dpkg::Options::="--force-confold"
 pkg install -y proot-distro git curl python
 
 echo "==> 2/6 Ensuring Ubuntu proot-distro is installed..."
-if ! proot-distro list 2>/dev/null | grep -qE "ubuntu.*installed"; then
+if ! proot-distro login ubuntu -- true >/dev/null 2>&1; then
   proot-distro install ubuntu
 else
   echo "    Ubuntu proot-distro already installed."
@@ -63,12 +64,15 @@ proot-distro login ubuntu -- bash -euo pipefail -c "
   '
 "
 
-echo "==> 4/6 Applying token-saving and privacy patches to server.py..."
-python3 "$SCRIPT_DIR/apply_patches.py"
+echo "==> 4/6 Applying Android proot, privacy, and token-saving patches to server.py..."
+proot-distro login ubuntu -- python3 - < "$SCRIPT_DIR/apply_patches.py"
 
 echo "==> 5/6 Configuring ngrok & workspace..."
 echo ""
 read -r -p "Paste your ngrok Authtoken (from dashboard.ngrok.com): " NGROK_TOKEN
+NGROK_TOKEN="$(printf '%s' "$NGROK_TOKEN" | xargs)"
+NGROK_TOKEN="${NGROK_TOKEN#ngrok config add-authtoken }"
+NGROK_TOKEN="$(printf '%s' "$NGROK_TOKEN" | xargs)"
 if [[ -z "$NGROK_TOKEN" ]]; then
   echo "Error: ngrok authtoken cannot be empty." >&2
   exit 1
