@@ -47,7 +47,7 @@ proot-distro login ubuntu -- bash -euo pipefail -c "
     git pull --ff-only
     cd server
     uv sync --quiet
-    uv cache clean >/dev/null 2>&1 || true
+    rm -rf \"\$HOME/.cache/uv\" 2>/dev/null || true
   '
   apt-get clean >/dev/null 2>&1 || true
   rm -rf /var/lib/apt/lists/*
