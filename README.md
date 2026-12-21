@@ -171,6 +171,10 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.2.1 (2026-12-21)
+* **Instant cache cleanup:** Replaced `uv cache clean` with `rm -rf "$HOME/.cache/uv"` in `update.sh` and `install.sh` so updating while an older `uv run server.py` instance is running never stalls on `uv`'s cache lock.
+* **Multi-client MCP docs:** Updated README and repository metadata to highlight support for any remote MCP + OAuth 2.1 client (Gemini / Neon, Claude, ChatGPT, Cursor, VS Code), and noted that Gemini custom MCP apps are added on the web once and then work in the Gemini Android app too.
+
 ### v1.2.0 (2026-12-21)
 * **Faster startup & status:** `agy-start` now launches `.venv/bin/python server.py` directly (skipping `uv run` overhead), replaces per-poll Python forks with bash `/dev/tcp` checks, reads the passphrase directly instead of scanning `/home/agy`, and sets ngrok `--log-level=warn`.
 * **Auto wake-lock:** `agy-start` acquires `termux-wake-lock` and `agy-stop` releases it with `termux-wake-unlock` so Android Doze doesn't drop active sessions.
