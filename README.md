@@ -1,27 +1,28 @@
 # gemini-neon-termux
 
-**Connect Gemini (including Gemini Neon) to your Android Termux workspace over official MCP—no root, no PC, no rotating URLs, and built-in token-saving guardrails.**
+**Connect Gemini (including Gemini Neon), Claude, ChatGPT, Cursor, or any MCP-compatible AI agent to your Android Termux workspace over official MCP + OAuth 2.1—no root, no PC, no rotating URLs, and built-in token-saving guardrails.**
 
 Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home), tailored specifically for **Android + Termux**:
 
-* **Zero browser-automation risk:** Uses Gemini's official **Custom Connectors (MCP)**—no headless Chrome/CDP bot driving `gemini.google.com`.
+* **Works with any remote MCP + OAuth 2.1 client:** Built on standard Streamable HTTP MCP with Dynamic Client Registration—connect **Gemini (including Gemini Neon)**, **Claude (claude.ai)**, **ChatGPT**, **Cursor**, **VS Code**, or any other compatible AI client to the same server.
+* **Zero browser-automation risk:** Uses official remote MCP connectors—no headless Chrome/CDP bots scraping web chats.
 * **Zero Chromium bloat:** Skips desktop `agent-browser` / Chromium downloads (saves ~410 MB on your phone or tablet).
-* **Connect once, never copy-paste again:** Uses a free static `ngrok` dev domain instead of rotating `trycloudflare.com` links. Close Termux whenever you want; next time you run `agy-start`, Gemini reconnects automatically.
-* **Built-in token-saving guardrails:** Automatically caps verbose tool outputs so a single log dump or directory listing won't burn through your Gemini context window or usage quota.
-* **Privacy guardrails:** Enforces blocked/hidden folders (`.ssh`, `.android`, keystores, etc.) in workspace mode so file tools stay out of sensitive paths.
+* **Connect once, never copy-paste again:** Uses a free static `ngrok` dev domain instead of rotating `trycloudflare.com` links. Close Termux whenever you want; next time you run `agy-start`, your AI client reconnects automatically.
+* **Built-in token-saving guardrails:** Automatically caps verbose tool outputs so a single log dump or directory listing won't burn through your context window or usage quota.
+* **Privacy guardrails:** Enforces blocked/hidden folders (`.ssh`, `.android`, keystores, etc.) in workspace mode and adds a best-effort `proot` shell guard.
 
-> **Disclaimer:** Not affiliated with or endorsed by Google, ngrok, or Termux.
+> **Disclaimer:** Not affiliated with or endorsed by Google, Anthropic, OpenAI, ngrok, or Termux.
 
 ---
 
 ## What You Can Do
 
-Once connected, Gemini (including Gemini Neon) acts as a live coding and shell agent directly inside your Termux workspace—no PC required:
+Once connected, your AI client (Gemini, Claude, ChatGPT, or any MCP agent) acts as a live coding and shell agent directly inside your Termux workspace—no PC required:
 
 * **Full coding agent on Android:** Browse repositories, search with regex, read targeted line slices, apply small `edit_file` patches, and run builds or tests in a loop.
 * **End-to-end Git & GitHub workflow:** Inspect diffs, stage changes, commit, create repositories, and push via `git` and `gh` directly from chat.
 * **Shell & workspace maintenance:** Run scripts, audit storage usage, clean up build caches or temp folders, and organize files across your projects.
-* **Uses your existing Gemini subscription:** No extra API keys or per-token billing—runs through Gemini's official Custom Connectors (counting against your normal Gemini usage limits, which the built-in token caps help stretch).
+* **Uses your existing AI subscription:** No extra API keys or per-token billing—runs through your client's built-in remote MCP connector (counting against your normal subscription limits, which the built-in token caps help stretch).
 
 ### Practical Limits
 
@@ -35,7 +36,7 @@ Once connected, Gemini (including Gemini Neon) acts as a live coding and shell a
 
 1. **Android device** (no root required) with Termux installed (use the GitHub or F-Droid build, not the outdated Play Store version).
 2. A free **ngrok** account (`dashboard.ngrok.com`, no credit card needed for HTTP static dev domains).
-3. A **Google account** with **Custom Connectors** enabled at `gemini.google.com/customize/connectors`.
+3. An **MCP-compatible AI client** that supports remote MCP + OAuth 2.1 (e.g. **Gemini** with Custom Connectors at `gemini.google.com/customize/connectors`, **Claude** custom integrations, **ChatGPT** MCP connectors, **Cursor**, or **VS Code**).
 
 ---
 
@@ -77,10 +78,10 @@ MCP Server URL : https://your-name.ngrok-free.dev/mcp
 Passphrase     : <24-char-random-passphrase>
 ```
 
-Now connect it in Gemini **once**:
-1. Open `gemini.google.com/customize/connectors`.
-2. Tap **`+ Custom`** and paste your **MCP Server URL**.
-3. When the ngrok free-tier warning screen (`ERR_NGROK_6024`) appears during OAuth, tap **Visit Site**. *(You only see this once in the browser—Gemini's backend API calls bypass it automatically.)*
+Now connect it in **Gemini** (or any other remote MCP client) **once**:
+1. Open `gemini.google.com/customize/connectors` (or your client's remote MCP / Custom Connectors settings, e.g. Claude, ChatGPT, Cursor, or VS Code).
+2. Tap **`+ Custom`** (or Add MCP Server) and paste your **MCP Server URL** (`https://<your-domain>/mcp`).
+3. When the ngrok free-tier warning screen (`ERR_NGROK_6024`) appears during OAuth, tap **Visit Site**. *(You only see this once in the browser—backend MCP API calls bypass it automatically.)*
 4. Paste your **Passphrase**, tap **Authorize**, name the connector (e.g. `Termux MCP`), and tap **Connect**.
 
 ---
