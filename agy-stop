@@ -4,5 +4,18 @@ set -euo pipefail
 pkill -f "ngrok http" 2>/dev/null || true
 pkill -f "agy-at-home/server" 2>/dev/null || true
 pkill -f "uv run server.py" 2>/dev/null || true
+pkill -f "\.venv/bin/python server\.py" 2>/dev/null || true
 
-echo "Stopped Gemini MCP server and ngrok tunnel."
+if command -v termux-wake-unlock >/dev/null 2>&1; then
+  termux-wake-unlock 2>/dev/null || true
+fi
+
+if [[ "${1:-}" == "--revoke" ]]; then
+  proot-distro login ubuntu -- su - agy -c \
+    'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"' \
+    2>/dev/null || true
+  echo "Stopped Gemini MCP server, revoked all OAuth tokens, and cleared passphrase."
+  echo "Next agy-start will generate a brand-new passphrase."
+else
+  echo "Stopped Gemini MCP server and ngrok tunnel."
+fi

@@ -29,7 +29,14 @@ for p in "${PARTS[@]}"; do
 done
 
 port_open() {
-  python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.4); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1])))==0 else 1)" "$1"
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&- 3<&-; return 0; }
+  return 1
+}
+
+read_passphrase() {
+  proot-distro login ubuntu -- su - agy -c \
+    'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' \
+    2>/dev/null || true
 }
 
 if port_open "$PORT" && port_open 4040; then
@@ -38,15 +45,21 @@ else
   pkill -f "ngrok http" 2>/dev/null || true
   pkill -f "agy-at-home/server" 2>/dev/null || true
   pkill -f "uv run server.py" 2>/dev/null || true
+  pkill -f "\.venv/bin/python server\.py" 2>/dev/null || true
   sleep 0.5
+
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock 2>/dev/null || true
+  fi
 
   echo "Starting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
   nohup proot-distro login ubuntu -- su - agy -c \
-    "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout" \
+    "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
     >"$NGROK_LOG" 2>&1 </dev/null &
 
   echo "Starting agy-at-home MCP server..."
-  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" uv run server.py"
+  HANDOFF_VAL="${HANDOFF_MODE:-0}"
+  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${HANDOFF_VAL}\" exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
   nohup proot-distro login ubuntu -- su - agy -c "$INNER_CMD" \
     >"$AGY_LOG" 2>&1 </dev/null &
 
@@ -59,12 +72,13 @@ else
 fi
 
 if port_open "$PORT" && port_open 4040; then
-  PASS="$(proot-distro login ubuntu -- su - agy -c "find ~ -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1" || true)"
+  PASS="$(read_passphrase)"
   echo ""
   echo "Gemini MCP is ONLINE"
   echo "  MCP Server URL : ${PUBLIC_URL}/mcp"
   echo "  Passphrase     : ${PASS:-"(not generated yet - check ~/agy_mcp.log)"}"
   echo "  Workspace      : ${WORKSPACE_DIR}"
+  [[ "${HANDOFF_MODE:-0}" == "1" ]] && echo "  Handoff Mode   : ON (HANDOFF.md)"
   echo "  Logs           : ~/ngrok.log & ~/agy_mcp.log"
 else
   echo "Error: Server or ngrok did not come online in time." >&2

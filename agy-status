@@ -10,7 +10,8 @@ fi
 PORT="${AGY_MCP_PORT:-8791}"
 
 port_open() {
-  python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.4); sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1])))==0 else 1)" "$1"
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&- 3<&-; return 0; }
+  return 1
 }
 
 MCP_UP="OFFLINE"
@@ -23,8 +24,11 @@ echo "ngrok Tunnel (port 4040): $NGROK_UP"
 if [[ -n "${NGROK_DOMAIN:-}" ]]; then
   echo "MCP Server URL          : https://${NGROK_DOMAIN}/mcp"
 fi
+if [[ "${HANDOFF_MODE:-0}" == "1" ]]; then
+  echo "Handoff Mode            : ON (HANDOFF.md)"
+fi
 
-PASS="$(proot-distro login ubuntu -- su - agy -c "find ~ -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1" || true)"
+PASS="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' 2>/dev/null || true)"
 if [[ -n "$PASS" ]]; then
   echo "Passphrase              : $PASS"
 fi

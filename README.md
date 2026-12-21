@@ -90,10 +90,33 @@ Now connect it in Gemini **once**:
 You do **not** need to keep Termux awake in the background. Close Termux whenever you're done; your Gemini connector stays saved permanently.
 
 ```bash
-agy-start    # Start the MCP server + static ngrok tunnel
-agy-status   # Check status, URL, passphrase, and recent logs
-agy-stop     # Stop the MCP server + tunnel cleanly
+agy-start          # Start the MCP server + static ngrok tunnel (acquires wake-lock)
+agy-status         # Check status, URL, passphrase, and handoff mode
+agy-stop           # Stop the MCP server + tunnel cleanly (releases wake-lock)
+agy-stop --revoke  # Stop, wipe OAuth tokens, and rotate passphrase on next start
 ```
+
+### Safe One-Command Update (Preserves Config & Auth)
+
+To update `gemini-neon-termux`, `agy-at-home`, and the installed commands **without** re-entering your ngrok token or re-linking Gemini (and to clean up `uv`/`apt` caches):
+
+```bash
+cd ~/gemini-neon-termux
+chmod +x update.sh
+./update.sh
+```
+
+### Optional: Multiple Gemini Accounts & `HANDOFF.md`
+
+`agy-at-home`'s OAuth server supports multiple simultaneous clients, so you can link more than one Gemini account to the same `https://<your-domain>/mcp` URL and passphrase (only link accounts you personally control, since all linked accounts share the same workspace).
+
+If you switch accounts or start fresh chats often, enable opt-in handoff mode in `~/.config/gemini-neon-termux/config.env`:
+
+```bash
+HANDOFF_MODE=1
+```
+
+Then restart with `agy-stop && agy-start`. With `HANDOFF_MODE=1`, Gemini is instructed to keep a concise `HANDOFF.md` in your workspace root after major milestones so another chat or account can pick up immediately with *"Read HANDOFF.md and continue."* (Off by default so single-account users don't spend extra tokens.)
 
 ### Optional: One-tap Home Screen Button (Termux:Widget)
 
@@ -147,7 +170,14 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
-### 2026-12-21
+### v1.2.0 (2026-12-21)
+* **Faster startup & status:** `agy-start` now launches `.venv/bin/python server.py` directly (skipping `uv run` overhead), replaces per-poll Python forks with bash `/dev/tcp` checks, reads the passphrase directly instead of scanning `/home/agy`, and sets ngrok `--log-level=warn`.
+* **Auto wake-lock:** `agy-start` acquires `termux-wake-lock` and `agy-stop` releases it with `termux-wake-unlock` so Android Doze doesn't drop active sessions.
+* **Security upgrades:** Added `agy-stop --revoke` to wipe OAuth tokens and rotate the passphrase in one command, and synced the `proot` shell guard dynamically with `HIDDEN_FOLDERS` (`AGY_AT_HOME_HIDDEN`).
+* **Opt-in multi-account handoff (`HANDOFF_MODE=1`):** Documented multi-account support and added an opt-in `HANDOFF.md` checkpoint toggle in `config.env`.
+* **Safe updater & cache cleanup:** Added `update.sh` (preserves `config.env`, ngrok token, and Gemini OAuth session) and automatic `uv`/`apt` cache cleanup to save ~50–150 MB of storage.
+
+### v1.1.0 (2026-12-21)
 * **Upstream `agy-at-home` `bwrap` compatibility:** `apply_patches.py` now automatically patches out the mandatory `bwrap` check on Android `proot` and falls back to `/bin/bash -lc` in `run_command`.
 * **`proot-distro 5.11.0+` support:** Fixed Ubuntu detection and `apply_patches.py` execution to work with both `containers/` and legacy `installed-rootfs/` layouts.
 * **Best-effort `proot` shell guard:** Added a lightweight regex blocklist in `run_command` to catch destructive `rm -rf` targets, `mkfs`/`dd if=`, and direct references to sensitive credential paths.

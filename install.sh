@@ -61,7 +61,10 @@ proot-distro login ubuntu -- bash -euo pipefail -c "
     fi
     cd \"\$HOME/agy-at-home/server\"
     uv sync --quiet
+    uv cache clean >/dev/null 2>&1 || true
   '
+  apt-get clean >/dev/null 2>&1 || true
+  rm -rf /var/lib/apt/lists/*
 "
 
 echo "==> 4/6 Applying Android proot, privacy, and token-saving patches to server.py..."
@@ -104,6 +107,7 @@ NGROK_DOMAIN="$NGROK_DOMAIN"
 AGY_MCP_PORT=8791
 WORKSPACE_DIR="$WORKSPACE_DIR"
 HIDDEN_FOLDERS="$HIDDEN_LIST"
+HANDOFF_MODE=0
 EOF
 chmod 600 "$CONFIG_FILE"
 

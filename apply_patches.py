@@ -75,27 +75,50 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_run, new_run, 1)
         applied.append("proot bash fallback in run_command")
 
-    # 3. Best-effort proot safety guard for run_command
+    # 3. Best-effort proot safety guard for run_command (with dynamic AGY_AT_HOME_HIDDEN sync)
     guard_marker = "# --- PROOT_SAFETY_GUARD ---"
+    guard_v2_marker = "# --- PROOT_SAFETY_GUARD_V2 ---"
     guard_anchor = "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-    if guard_marker not in src and guard_anchor in src:
-        guard_block = (
-            "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-            "    # --- PROOT_SAFETY_GUARD ---\n"
-            "    _blocked_patterns = [\n"
-            r'        r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
-            r'        r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
-            r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|ngrok\.yml|passphrase)",' + "\n"
-            r'        r"(\bmkfs\b|\bdd\s+if=)",' + "\n"
-            "    ]\n"
-            "    for _pat in _blocked_patterns:\n"
-            "        if re.search(_pat, command):\n"
-            '            raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
-        )
-        src = src.replace(guard_anchor, guard_block, 1)
-        applied.append("proot safety guard in run_command")
+    guard_v2_block = (
+        "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
+        "    # --- PROOT_SAFETY_GUARD_V2 ---\n"
+        "    _blocked_patterns = [\n"
+        r'        r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
+        r'        r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
+        r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|ngrok\.yml|passphrase)",' + "\n"
+        r'        r"(\bmkfs\b|\bdd\s+if=)",' + "\n"
+        "    ]\n"
+        "    for _pat in _blocked_patterns:\n"
+        "        if re.search(_pat, command):\n"
+        '            raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
+        '    for _hp in os.environ.get("AGY_AT_HOME_HIDDEN", "").split(":"):\n'
+        "        _hp = _hp.strip()\n"
+        "        if not _hp:\n"
+        "            continue\n"
+        "        _rel = os.path.relpath(_hp, ROOT) if _hp.startswith(ROOT + os.sep) else None\n"
+        "        if _hp in command or (_rel and _rel != '.' and re.search(r'(^|[\\s/\"\\'])' + re.escape(_rel) + r'($|[\\s/\"\\'])', command)):\n"
+        '            raise ValueError("Blocked by proot safety guard: command references a protected hidden folder.")\n'
+    )
+    if guard_v2_marker not in src:
+        if guard_marker in src:
+            # Upgrade v1 guard in place
+            start_idx = src.index(guard_anchor)
+            end_marker = 'raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
+            if end_marker in src[start_idx:]:
+                end_idx = src.index(end_marker, start_idx) + len(end_marker)
+                src = src[:start_idx] + guard_v2_block + src[end_idx:]
+                applied.append("proot safety guard v2 (synced with AGY_AT_HOME_HIDDEN)")
+        elif guard_anchor in src:
+            src = src.replace(guard_anchor, guard_v2_block, 1)
+            applied.append("proot safety guard v2 (synced with AGY_AT_HOME_HIDDEN)")
 
-    # 4. Token-saving caps & compact-output instructions
+    # 4. Token-saving caps & compact-output + opt-in HANDOFF_MODE instructions
+    compact_instr = (
+        '+ " Prefer edit_file for small changes and read a file before editing it. Keep tool outputs compact: use search or targeted offset/limit reads, pipe verbose shell output through head/tail/grep, and avoid dumping full logs or large files."'
+    )
+    handoff_suffix = (
+        ' + (" After major milestones or before ending a long session, keep a concise HANDOFF.md in the workspace root (repo, branch, changes, next step) so another chat or account can resume seamlessly." if os.environ.get("HANDOFF_MODE") == "1" else "")'
+    )
     replacements = [
         ("MAX_OUTPUT = 30_000", "MAX_OUTPUT = 12_000", "MAX_OUTPUT=12_000"),
         (
@@ -116,8 +139,8 @@ def patch_server(srv: pathlib.Path) -> None:
         ),
         (
             '+ " Prefer edit_file for small changes and read a file before editing it."',
-            '+ " Prefer edit_file for small changes and read a file before editing it. Keep tool outputs compact: use search or targeted offset/limit reads, pipe verbose shell output through head/tail/grep, and avoid dumping full logs or large files."',
-            "compact-output instructions",
+            compact_instr + handoff_suffix,
+            "compact-output + opt-in HANDOFF_MODE instructions",
         ),
     ]
 
@@ -125,6 +148,10 @@ def patch_server(srv: pathlib.Path) -> None:
         if old in src:
             src = src.replace(old, new, 1)
             applied.append(label)
+
+    if 'HANDOFF_MODE' not in src and compact_instr in src:
+        src = src.replace(compact_instr, compact_instr + handoff_suffix, 1)
+        applied.append("opt-in HANDOFF_MODE instruction")
 
     srv.write_text(src, encoding="utf-8")
     py_compile.compile(str(srv), doraise=True)
