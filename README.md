@@ -91,9 +91,10 @@ Now connect it in **Gemini** (or any other remote MCP client) **once**:
 You do **not** need to keep Termux awake in the background. Close Termux whenever you're done; your Gemini connector stays saved permanently.
 
 ```bash
-agy-start          # Start the MCP server + static ngrok tunnel (acquires wake-lock)
-agy-status         # Check status, URL, passphrase, and handoff mode
-agy-stop           # Stop the MCP server + tunnel cleanly (releases wake-lock)
+agy-start          # Start/heal MCP server + static ngrok tunnel + auto-reconnect watchdog
+agy-start --restart # Force a clean restart of both MCP server and ngrok
+agy-status         # Check MCP server, live tunnel health, watchdog, URL, and passphrase
+agy-stop           # Stop MCP server, tunnel, and watchdog cleanly (releases wake-lock)
 agy-stop --revoke  # Stop, wipe OAuth tokens, and rotate passphrase on next start
 ```
 
@@ -171,6 +172,11 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.2.2 (2026-12-22)
+* **Session-preserving restarts (`agy-start`):** Running `agy-start` when only `ngrok` dropped no longer kills a healthy `server.py` (preserving Gemini's 3-day cached MCP session ID so active chats stay connected). Added `agy-start --restart` for explicit full restarts.
+* **Auto-reconnect watchdog & live tunnel check:** `agy-start` now checks ngrok's local API (`127.0.0.1:4040/api/tunnels`) instead of port 4040 alone and runs a lightweight background watchdog that automatically restarts dropped/stale tunnels (and is stopped cleanly by `agy-stop`). `agy-status` now reports live tunnel health and watchdog state.
+* **Keep-alive stability (`apply_patches.py`):** Patched `uvicorn.run` with `timeout_keep_alive=75` (up from uvicorn's 5s default) to reduce idle TCP resets behind `ngrok` during long chats.
+
 ### v1.2.1 (2026-12-21)
 * **Instant cache cleanup:** Replaced `uv cache clean` with `rm -rf "$HOME/.cache/uv"` in `update.sh` and `install.sh` so updating while an older `uv run server.py` instance is running never stalls on `uv`'s cache lock.
 * **Multi-client MCP docs:** Updated README and repository metadata to highlight support for any remote MCP + OAuth 2.1 client (Gemini / Neon, Claude, ChatGPT, Cursor, VS Code), and noted that Gemini custom MCP apps are added on the web once and then work in the Gemini Android app too.
@@ -194,6 +200,7 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 * **`ERR_NGROK_6024` during OAuth:** Normal on ngrok's free tier. Tap **Visit Site** to proceed to the passphrase screen.
 * **"An app with this name is already connected":** Delete/disconnect the old connector card in `gemini.google.com/customize/connectors` first, then add the new one.
+* **Tools disconnect mid-chat or return `not-found` after restarting:** Gemini caches MCP session IDs in-chat, so if Android kills `server.py` under heavy background load, starting a fresh chat (or refreshing the connector) re-establishes a new session. To prevent Android from killing Termux in the background, set **Termux → App info → Battery → Unrestricted**.
 * **Server won't come online:** Run `agy-status` or inspect `~/ngrok.log` and `~/agy_mcp.log`. Double-check that you pasted your real ngrok authtoken (not a placeholder) and exact static domain.
 * **Re-applying patches after updating `agy-at-home`:**
   ```bash

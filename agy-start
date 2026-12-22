@@ -2,6 +2,7 @@
 set -euo pipefail
 
 CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
+WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
 if [[ ! -f "$CONFIG_FILE" ]]; then
   echo "Error: Config not found at $CONFIG_FILE. Run ./install.sh first." >&2
   exit 1
@@ -13,6 +14,8 @@ PORT="${AGY_MCP_PORT:-8791}"
 PUBLIC_URL="https://${NGROK_DOMAIN}"
 NGROK_LOG="$HOME/ngrok.log"
 AGY_LOG="$HOME/agy_mcp.log"
+FORCE_RESTART=0
+[[ "${1:-}" == "--restart" ]] && FORCE_RESTART=1
 
 # Build colon-separated hidden paths list
 HIDDEN_COLON=""
@@ -33,58 +36,110 @@ port_open() {
   return 1
 }
 
-read_passphrase() {
-  proot-distro login ubuntu -- su - agy -c \
-    'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' \
-    2>/dev/null || true
+tunnel_live() {
+  port_open 4040 || return 1
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 "http://127.0.0.1:4040/api/tunnels" 2>/dev/null | grep -q '"public_url"'
+    return $?
+  fi
+  return 0
 }
 
-if port_open "$PORT" && port_open 4040; then
-  echo "Gemini MCP is already running."
-else
+watchdog_running() {
+  [[ -f "$WATCHDOG_PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+start_ngrok() {
   pkill -f "ngrok http" 2>/dev/null || true
+  sleep 0.3
+  nohup proot-distro login ubuntu -- su - agy -c     "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn"     >"$NGROK_LOG" 2>&1 </dev/null &
+}
+
+start_mcp() {
   pkill -f "agy-at-home/server" 2>/dev/null || true
   pkill -f "uv run server.py" 2>/dev/null || true
   pkill -f "\.venv/bin/python server\.py" 2>/dev/null || true
-  sleep 0.5
+  sleep 0.3
+  local handoff_val="${HANDOFF_MODE:-0}"
+  local extra_env=""
+  [[ -d "$HOME/.config/gh" ]] && extra_env+=" GH_CONFIG_DIR="${HOME}/.config/gh""
+  [[ -f "$HOME/.gitconfig" ]] && extra_env+=" GIT_CONFIG_GLOBAL="${HOME}/.gitconfig""
+  local inner_cmd="export PATH="\$HOME/.local/bin:\$PATH"; cd ~/agy-at-home/server && WORKSPACE="${WORKSPACE_DIR}" AGY_AT_HOME_HIDDEN="${HIDDEN_COLON}" PUBLIC_URL="${PUBLIC_URL}" PORT="${PORT}" HANDOFF_MODE="${handoff_val}"${extra_env} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
+  nohup proot-distro login ubuntu -- su - agy -c "$inner_cmd"     >"$AGY_LOG" 2>&1 </dev/null &
+}
 
-  if command -v termux-wake-lock >/dev/null 2>&1; then
-    termux-wake-lock 2>/dev/null || true
-  fi
+start_watchdog() {
+  watchdog_running && return 0
+  (
+    while true; do
+      sleep 20
+      if ! tunnel_live; then
+        start_ngrok
+      fi
+      if ! port_open "$PORT"; then
+        start_mcp
+      fi
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  echo $! > "$WATCHDOG_PID_FILE"
+}
 
-  echo "Starting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
-  nohup proot-distro login ubuntu -- su - agy -c \
-    "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
-    >"$NGROK_LOG" 2>&1 </dev/null &
+read_passphrase() {
+  proot-distro login ubuntu -- su - agy -c     'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1'     2>/dev/null || true
+}
 
-  echo "Starting agy-at-home MCP server..."
-  HANDOFF_VAL="${HANDOFF_MODE:-0}"
-  EXTRA_ENV=""
-  [[ -d "$HOME/.config/gh" ]] && EXTRA_ENV+=" GH_CONFIG_DIR=\"${HOME}/.config/gh\""
-  [[ -f "$HOME/.gitconfig" ]] && EXTRA_ENV+=" GIT_CONFIG_GLOBAL=\"${HOME}/.gitconfig\""
-  INNER_CMD="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${HANDOFF_VAL}\"${EXTRA_ENV} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
-  nohup proot-distro login ubuntu -- su - agy -c "$INNER_CMD" \
-    >"$AGY_LOG" 2>&1 </dev/null &
-
-  for _ in $(seq 1 30); do
-    if port_open "$PORT" && port_open 4040; then
-      break
-    fi
-    sleep 0.5
-  done
+if command -v termux-wake-lock >/dev/null 2>&1; then
+  termux-wake-lock 2>/dev/null || true
 fi
 
-if port_open "$PORT" && port_open 4040; then
+if [[ "$FORCE_RESTART" == "1" ]]; then
+  if watchdog_running; then
+    kill "$(cat "$WATCHDOG_PID_FILE")" 2>/dev/null || true
+    rm -f "$WATCHDOG_PID_FILE"
+  fi
+  echo "Restarting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
+  start_ngrok
+  echo "Restarting agy-at-home MCP server..."
+  start_mcp
+elif port_open "$PORT" && tunnel_live; then
+  echo "Gemini MCP is already running."
+else
+  # Preserve a healthy MCP server (and Gemini's cached session ID) if only ngrok dropped.
+  if ! tunnel_live; then
+    echo "Starting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
+    start_ngrok
+  fi
+  if ! port_open "$PORT"; then
+    echo "Starting agy-at-home MCP server..."
+    start_mcp
+  else
+    echo "Keeping existing agy-at-home MCP server alive (session preserved)."
+  fi
+fi
+
+for _ in $(seq 1 30); do
+  if port_open "$PORT" && tunnel_live; then
+    break
+  fi
+  sleep 0.5
+done
+
+if port_open "$PORT" && tunnel_live; then
+  start_watchdog
   PASS="$(read_passphrase)"
   echo ""
   echo "Gemini MCP is ONLINE"
   echo "  MCP Server URL : ${PUBLIC_URL}/mcp"
   echo "  Passphrase     : ${PASS:-"(not generated yet - check ~/agy_mcp.log)"}"
   echo "  Workspace      : ${WORKSPACE_DIR}"
+  echo "  Watchdog       : ON (auto-reconnects dropped tunnels)"
   [[ "${HANDOFF_MODE:-0}" == "1" ]] && echo "  Handoff Mode   : ON (HANDOFF.md)"
   echo "  Logs           : ~/ngrok.log & ~/agy_mcp.log"
 else
-  echo "Error: Server or ngrok did not come online in time." >&2
+  echo "Error: Server or ngrok tunnel did not come online in time." >&2
   echo "Check ~/ngrok.log and ~/agy_mcp.log for details." >&2
   exit 1
 fi

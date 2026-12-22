@@ -153,6 +153,13 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(compact_instr, compact_instr + handoff_suffix, 1)
         applied.append("opt-in HANDOFF_MODE instruction")
 
+    # 5. Keep-alive tuning behind ngrok (uvicorn default is 5s, causing frequent mid-chat resets)
+    old_uv = 'uvicorn.run(logged, host="127.0.0.1", port=PORT, log_level="info", proxy_headers=True)'
+    new_uv = 'uvicorn.run(logged, host="127.0.0.1", port=PORT, log_level="info", proxy_headers=True, timeout_keep_alive=75)'
+    if old_uv in src:
+        src = src.replace(old_uv, new_uv, 1)
+        applied.append("uvicorn timeout_keep_alive=75")
+
     srv.write_text(src, encoding="utf-8")
     py_compile.compile(str(srv), doraise=True)
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
+WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$CONFIG_FILE"
@@ -16,11 +17,27 @@ port_open() {
 
 MCP_UP="OFFLINE"
 NGROK_UP="OFFLINE"
+WD_UP="STOPPED"
 port_open "$PORT" && MCP_UP="ONLINE"
-port_open 4040 && NGROK_UP="ONLINE"
+if port_open 4040; then
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsS --max-time 2 "http://127.0.0.1:4040/api/tunnels" 2>/dev/null | grep -q '"public_url"'; then
+      NGROK_UP="ONLINE (tunnel live)"
+    else
+      NGROK_UP="STALE (port 4040 open, no active tunnel)"
+    fi
+  else
+    NGROK_UP="ONLINE"
+  fi
+fi
+if [[ -f "$WATCHDOG_PID_FILE" ]]; then
+  WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
+  [[ -n "$WD_PID" ]] && kill -0 "$WD_PID" 2>/dev/null && WD_UP="RUNNING (pid $WD_PID)"
+fi
 
 echo "MCP Server (port $PORT) : $MCP_UP"
 echo "ngrok Tunnel (port 4040): $NGROK_UP"
+echo "Auto-Reconnect Watchdog : $WD_UP"
 if [[ -n "${NGROK_DOMAIN:-}" ]]; then
   echo "MCP Server URL          : https://${NGROK_DOMAIN}/mcp"
 fi

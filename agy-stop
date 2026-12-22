@@ -1,6 +1,13 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 
+WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+if [[ -f "$WATCHDOG_PID_FILE" ]]; then
+  WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
+  [[ -n "$WD_PID" ]] && kill "$WD_PID" 2>/dev/null || true
+  rm -f "$WATCHDOG_PID_FILE"
+fi
+
 pkill -f "ngrok http" 2>/dev/null || true
 pkill -f "agy-at-home/server" 2>/dev/null || true
 pkill -f "uv run server.py" 2>/dev/null || true
@@ -11,11 +18,9 @@ if command -v termux-wake-unlock >/dev/null 2>&1; then
 fi
 
 if [[ "${1:-}" == "--revoke" ]]; then
-  proot-distro login ubuntu -- su - agy -c \
-    'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"' \
-    2>/dev/null || true
+  proot-distro login ubuntu -- su - agy -c     'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"'     2>/dev/null || true
   echo "Stopped Gemini MCP server, revoked all OAuth tokens, and cleared passphrase."
   echo "Next agy-start will generate a brand-new passphrase."
 else
-  echo "Stopped Gemini MCP server and ngrok tunnel."
+  echo "Stopped Gemini MCP server, ngrok tunnel, and watchdog."
 fi
