@@ -74,13 +74,15 @@ start_mcp() {
 start_watchdog() {
   watchdog_running && return 0
   (
+    set +e
+    trap '' HUP
     while true; do
       sleep 20
       if ! tunnel_live; then
-        start_ngrok
+        start_ngrok || true
       fi
       if ! port_open "$PORT"; then
-        start_mcp
+        start_mcp || true
       fi
     done
   ) </dev/null >/dev/null 2>&1 &

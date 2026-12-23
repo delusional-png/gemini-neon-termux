@@ -160,6 +160,13 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_uv, new_uv, 1)
         applied.append("uvicorn timeout_keep_alive=75")
 
+    # 6. Never expire idle sessions (prevents 404 -> 401 reconnect spiral in Gemini)
+    old_to = "session_idle_timeout=3 * 24 * 3600,"
+    new_to = "session_idle_timeout=None,"
+    if old_to in src:
+        src = src.replace(old_to, new_to, 1)
+        applied.append("session_idle_timeout=None")
+
     srv.write_text(src, encoding="utf-8")
     py_compile.compile(str(srv), doraise=True)
 

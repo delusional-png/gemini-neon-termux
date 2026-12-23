@@ -172,6 +172,10 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.2.3 (2026-12-23)
+* **Disable idle session expiry (`apply_patches.py`):** Patches `server.py` from `session_idle_timeout=3 * 24 * 3600` to `session_idle_timeout=None` (officially supported by the MCP SDK) so stateful sessions are never reaped on idle gaps and cannot trigger the Gemini `404 -> 401` reconnect spiral.
+* **Resilient watchdog (`agy-start`):** Updated `start_watchdog` to run in a shell subshell with `set +e`, `trap '' HUP`, and `|| true` guards around `start_ngrok`/`start_mcp` so the watchdog inherits all helper functions, ignores terminal close (`SIGHUP`), and never exits silently on transient probe/restart errors.
+
 ### v1.2.2 (2026-12-22)
 * **Session-preserving restarts (`agy-start`):** Running `agy-start` when only `ngrok` dropped no longer kills a healthy `server.py` (preserving Gemini's 3-day cached MCP session ID so active chats stay connected). Added `agy-start --restart` for explicit full restarts.
 * **Auto-reconnect watchdog & live tunnel check:** `agy-start` now checks ngrok's local API (`127.0.0.1:4040/api/tunnels`) instead of port 4040 alone and runs a lightweight background watchdog that automatically restarts dropped/stale tunnels (and is stopped cleanly by `agy-stop`). `agy-status` now reports live tunnel health and watchdog state.
