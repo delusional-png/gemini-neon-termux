@@ -82,7 +82,10 @@ start_watchdog() {
         start_ngrok || true
       fi
       if ! port_open "$PORT"; then
-        start_mcp || true
+        sleep 3
+        if ! port_open "$PORT"; then
+          start_mcp || true
+        fi
       fi
     done
   ) </dev/null >/dev/null 2>&1 &

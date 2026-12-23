@@ -172,6 +172,10 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.2.4 (2026-12-23)
+* **Stale-session resurrection (`apply_patches.py`):** Patches `StreamableHTTPSessionManager._handle_stateful_request` so valid OAuth-authenticated `POST /mcp` requests with a missing `mcp-session-id` (e.g. after `server.py` restarts or Android kills it) are transparently served via `_handle_stateless_request` with `200 OK` and the same session ID header instead of returning `404` and triggering Gemini's `404 -> 401` disconnect loop.
+* **Watchdog debounce (`agy-start`):** Requires 2 consecutive `port_open` failures (3s apart) before restarting `server.py` so brief busy blips never kill a healthy MCP server.
+
 ### v1.2.3 (2026-12-23)
 * **Disable idle session expiry (`apply_patches.py`):** Patches `server.py` from `session_idle_timeout=3 * 24 * 3600` to `session_idle_timeout=None` (officially supported by the MCP SDK) so stateful sessions are never reaped on idle gaps and cannot trigger the Gemini `404 -> 401` reconnect spiral.
 * **Resilient watchdog (`agy-start`):** Updated `start_watchdog` to run in a shell subshell with `set +e`, `trap '' HUP`, and `|| true` guards around `start_ngrok`/`start_mcp` so the watchdog inherits all helper functions, ignores terminal close (`SIGHUP`), and never exits silently on transient probe/restart errors.

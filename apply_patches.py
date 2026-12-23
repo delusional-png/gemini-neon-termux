@@ -167,6 +167,68 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_to, new_to, 1)
         applied.append("session_idle_timeout=None")
 
+
+    # 7. Resurrect missing authenticated sessions instead of returning 404 (fixes Gemini 404 -> 401 drop)
+    res_marker = "# --- STALE_SESSION_RESURRECTION ---"
+    res_code = """
+# --- STALE_SESSION_RESURRECTION ---
+def _install_stale_session_resurrection() -> None:
+    import inspect
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    if getattr(StreamableHTTPSessionManager._handle_stateful_request, "_agy_resurrect_patched", False):
+        return
+
+    _orig = StreamableHTTPSessionManager._handle_stateful_request
+    _stateless_params = len(inspect.signature(StreamableHTTPSessionManager._handle_stateless_request).parameters)
+    _sid_hdr = "mcp-session-id"
+    _sid_hdr_b = b"mcp-session-id"
+
+    async def _resurrect_stateful(self, scope, receive, send):
+        req = Request(scope, receive)
+        sid = req.headers.get(_sid_hdr)
+        if sid is not None and sid not in self._server_instances and scope.get("user") is not None:
+            method = scope.get("method", "")
+            if method == "POST":
+                print(f"[session] resurrecting missing session {sid[:8]} via stateless fallback", flush=True)
+                inner_scope = dict(scope)
+                inner_scope["headers"] = [
+                    (k, v) for k, v in scope.get("headers", [])
+                    if k.lower() != _sid_hdr_b
+                ]
+                sid_bytes = sid.encode()
+
+                async def _send_with_sid(message):
+                    if message.get("type") == "http.response.start":
+                        hdrs = list(message.get("headers", []))
+                        if not any(k.lower() == _sid_hdr_b for k, _ in hdrs):
+                            hdrs.append((_sid_hdr_b, sid_bytes))
+                        message = {**message, "headers": hdrs}
+                    await send(message)
+
+                if _stateless_params >= 5:
+                    proto = req.headers.get("mcp-protocol-version")
+                    await self._handle_stateless_request(proto, inner_scope, receive, _send_with_sid)
+                else:
+                    await self._handle_stateless_request(inner_scope, receive, _send_with_sid)
+                return
+            if method == "DELETE":
+                await Response(status_code=200)(scope, receive, send)
+                return
+        await _orig(self, scope, receive, send)
+
+    _resurrect_stateful._agy_resurrect_patched = True
+    StreamableHTTPSessionManager._handle_stateful_request = _resurrect_stateful
+
+_install_stale_session_resurrection()
+"""
+    if res_marker not in src and "uvicorn.run(" in src:
+        src = src.replace("    uvicorn.run(", res_code + "
+    uvicorn.run(", 1)
+        applied.append("stale-session resurrection (no 404 -> 401 drops)")
+
     srv.write_text(src, encoding="utf-8")
     py_compile.compile(str(srv), doraise=True)
 
