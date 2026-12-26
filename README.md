@@ -186,6 +186,9 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.3.2 (2026-12-26)
+* **Automatic IPv6 + IPv4 DNS fallback (`agy-start`):** Ensures Ubuntu `proot`'s `/etc/resolv.conf` includes IPv6 DNS (`2606:4700:4700::1111`, `2001:4860:4860::8888`) alongside IPv4 DNS (`1.1.1.1`, `8.8.8.8`) before launching `ngrok`, preventing `lookup connect.ngrok-agent.com: i/o timeout` and `network is unreachable` errors on IPv6-only Wi-Fi or mobile hotspots.
+
 ### v1.3.1 (2026-12-26)
 * **Automatic Python 3.14 native build + cleanup (`agy-start`):** When prebuilt Android wheels for `pydantic-core`/`rpds-py` aren't available on newer Termux Python versions (such as Python 3.14), `agy-start --native` now automatically installs Termux's `rust` + `binutils` temporarily to compile them, then uninstalls those temporary build tools and clears `~/.cargo` afterward to reclaim ~650 MB (leaving existing user-installed `rust`/`binutils` untouched).
 * **Self-healing native venv check (`agy-start`):** Verifies `import mcp, uvicorn` instead of only checking whether `.venv/bin/python` exists, so interrupted or partial first-time setups recover automatically on retry.

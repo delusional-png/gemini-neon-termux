@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.3.2 (2026-12-26) — Automatic IPv6 + IPv4 DNS Fallback for ngrok
+
+Fixes `lookup connect.ngrok-agent.com: i/o timeout` and `network is unreachable` errors inside Ubuntu `proot` on IPv6-only Wi-Fi, mobile hotspots, or networks that block IPv4 UDP DNS.
+
+### Changes
+* **Automatic IPv6 + IPv4 DNS (`agy-start`):** Ensures Ubuntu `proot`'s `/etc/resolv.conf` includes IPv6 DNS (`2606:4700:4700::1111`, `2001:4860:4860::8888`) alongside IPv4 DNS (`1.1.1.1`, `8.8.8.8`) before starting `ngrok`, so tunnels connect seamlessly on both IPv6-only and IPv4 networks.
+
+---
+
 ## v1.3.1 (2026-12-26) — Automatic Python 3.14 Native Build & Cleanup
 
 Fixes first-time `agy-start --native` installs on Termux Python 3.14 (where prebuilt Android wheels for `pydantic-core` and `rpds-py` aren't published yet).

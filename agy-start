@@ -187,10 +187,18 @@ ensure_native_runtime() {
   sync_state_to_native
 }
 
+ensure_proot_dns() {
+  proot-distro login ubuntu -- bash -c '
+    grep -q "2606:4700:4700::1111" /etc/resolv.conf 2>/dev/null && exit 0
+    printf "nameserver 2606:4700:4700::1111\nnameserver 2001:4860:4860::8888\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf
+  ' >/dev/null 2>&1 || true
+}
+
 start_ngrok() {
   pkill -f "ngrok http" 2>/dev/null || true
   sleep 0.3
   if command -v proot-distro >/dev/null 2>&1 && proot-distro login ubuntu -- true >/dev/null 2>&1; then
+    ensure_proot_dns
     nohup proot-distro login ubuntu -- su - agy -c \
       "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
       >"$NGROK_LOG" 2>&1 </dev/null &
