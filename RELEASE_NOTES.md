@@ -1,5 +1,15 @@
 # Release Notes
 
+## v1.3.1 (2026-12-26) — Automatic Python 3.14 Native Build & Cleanup
+
+Fixes first-time `agy-start --native` installs on Termux Python 3.14 (where prebuilt Android wheels for `pydantic-core` and `rpds-py` aren't published yet).
+
+### Changes
+* **Automatic temporary Rust build + cleanup (`agy-start`):** If `pip install` cannot find prebuilt Android wheels, `agy-start --native` now temporarily installs Termux `rust` + `binutils`, compiles `mcp` dependencies cleanly, and automatically removes those temporary build packages + `~/.cargo` afterward (~650 MB reclaimed) without touching pre-existing user installs.
+* **Self-healing native venv (`agy-start`):** Checks `import mcp, uvicorn` instead of only checking if `.venv/bin/python` exists, so any interrupted first-time setup recovers automatically on the next `agy-start --native`.
+
+---
+
 ## v1.3.0 (2026-12-26) — Optional Native Termux Mode & Safety Guard v3
 
 Adds an optional, non-breaking switch to run the `agy-at-home` MCP server directly in native Termux for faster local speed and direct Termux/`adb` access—while keeping Ubuntu `proot` as the default and intact on standby.

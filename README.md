@@ -186,6 +186,10 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ## Updates
 
+### v1.3.1 (2026-12-26)
+* **Automatic Python 3.14 native build + cleanup (`agy-start`):** When prebuilt Android wheels for `pydantic-core`/`rpds-py` aren't available on newer Termux Python versions (such as Python 3.14), `agy-start --native` now automatically installs Termux's `rust` + `binutils` temporarily to compile them, then uninstalls those temporary build tools and clears `~/.cargo` afterward to reclaim ~650 MB (leaving existing user-installed `rust`/`binutils` untouched).
+* **Self-healing native venv check (`agy-start`):** Verifies `import mcp, uvicorn` instead of only checking whether `.venv/bin/python` exists, so interrupted or partial first-time setups recover automatically on retry.
+
 ### v1.3.0 (2026-12-26)
 * **Optional native Termux mode (`agy-start --native` / `--proot`):** Added an opt-in `RUNTIME_MODE` switch (default remains `proot` so existing workflows are untouched). Switching to `--native` runs `agy-at-home` directly in native Termux for faster file/Git/Python performance and direct Termux/`adb` access while keeping Ubuntu `proot` intact on standby.
 * **Seamless OAuth session migration:** First-time switch to `--native` automatically copies `passphrase` and `oauth.json` from Ubuntu `proot` into `~/.local/state/agy-at-home/` so connected MCP clients stay paired without re-linking.

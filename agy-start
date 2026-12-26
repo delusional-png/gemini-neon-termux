@@ -146,16 +146,34 @@ ensure_native_runtime() {
 
   if [[ ! -d "$NATIVE_REPO/.git" ]]; then
     echo "Setting up native Termux MCP runtime (one-time)..."
-    pkg install -y python python-pip git >/dev/null 2>&1 || true
-    # Prebuilt Termux native extensions prevent slow Rust builds in pip
-    pkg install -y python-pydantic-core python-cryptography >/dev/null 2>&1 || true
+    pkg install -y python python-pip git python-cryptography >/dev/null 2>&1 || true
     git clone https://github.com/Wizhill05/agy-at-home.git "$NATIVE_REPO"
   fi
 
   if [[ ! -x "$NATIVE_SERVER_DIR/.venv/bin/python" ]]; then
-    echo "Installing native Python dependencies..."
     python3 -m venv --system-site-packages "$NATIVE_SERVER_DIR/.venv"
-    "$NATIVE_SERVER_DIR/.venv/bin/pip" install --quiet --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0"
+  fi
+
+  if ! "$NATIVE_SERVER_DIR/.venv/bin/python" -c "import mcp, uvicorn" >/dev/null 2>&1; then
+    echo "Installing native Python dependencies..."
+    if ! "$NATIVE_SERVER_DIR/.venv/bin/pip" install --quiet --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0"; then
+      echo "    Prebuilt Android wheels unavailable for this Python version; installing temporary Rust toolchain to build pydantic-core..."
+      local had_rust=0 had_binutils=0
+      command -v rustc >/dev/null 2>&1 && had_rust=1
+      command -v ar >/dev/null 2>&1 && had_binutils=1
+      pkg install -y python-cryptography rust binutils
+      "$NATIVE_SERVER_DIR/.venv/bin/pip" install --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0"
+      local to_remove=()
+      [[ "$had_rust" == "0" ]] && to_remove+=(rust)
+      [[ "$had_binutils" == "0" ]] && to_remove+=(binutils)
+      if (( ${#to_remove[@]} > 0 )); then
+        echo "    Cleaning up temporary build tools (${to_remove[*]}) to reclaim disk space..."
+        pkg uninstall -y "${to_remove[@]}" >/dev/null 2>&1 || true
+        apt autoremove -y >/dev/null 2>&1 || true
+        pkg autoclean >/dev/null 2>&1 || true
+        rm -rf "$HOME/.cargo" 2>/dev/null || true
+      fi
+    fi
   fi
 
   local patch_script
