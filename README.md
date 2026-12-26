@@ -9,7 +9,7 @@ Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home
 * **Zero Chromium bloat:** Skips desktop `agent-browser` / Chromium downloads (saves ~410 MB on your phone or tablet).
 * **Connect once, never copy-paste again:** Uses a free static `ngrok` dev domain instead of rotating `trycloudflare.com` links. Close Termux whenever you want; next time you run `agy-start`, your AI client reconnects automatically.
 * **Built-in token-saving guardrails:** Automatically caps verbose tool outputs so a single log dump or directory listing won't burn through your context window or usage quota.
-* **Privacy guardrails:** Enforces blocked/hidden folders (`.ssh`, `.android`, keystores, etc.) in workspace mode and adds a best-effort `proot` shell guard.
+* **Privacy & safety guardrails:** Enforces blocked/hidden folders (`.ssh`, `.android`, keystores, etc.) in workspace mode and adds a best-effort shell guard (blocking hidden paths, destructive `pkg`/`apt` removals, `termux-reset`, and `$PREFIX` tampering).
 
 > **Disclaimer:** Not affiliated with or endorsed by Google, Anthropic, OpenAI, ngrok, or Termux.
 
@@ -26,7 +26,7 @@ Once connected, your AI client (Gemini, Claude, ChatGPT, or any MCP agent) acts 
 
 ### Practical Limits
 
-* **Ubuntu `proot` shell context:** `run_command` executes inside Ubuntu `proot`, so native Termux package manager commands (`pkg install` / `pkg uninstall`) still need to be run in Termux directly.
+* **Shell context (`proot` vs. `--native`):** In default `proot` mode, `run_command` runs inside Ubuntu `proot` (so native Termux tools and `pkg` must be run in Termux directly). Switching to `agy-start --native` gives direct Termux shell access (including `pkg install` unless `NATIVE_ALLOW_PKG_INSTALL=0`), while destructive package removals (`pkg uninstall` / `apt remove` / `termux-reset`) stay blocked by the safety guard and still require Termux directly.
 * **Non-interactive commands only:** Works great for compilers, scripts, `git`, `gh`, and CLI tools—not interactive TUIs (`vim`, `nano`, `htop`).
 * **On-demand only:** Tools only work while `agy-start` is active; run `agy-stop` or close Termux anytime to cut access immediately.
 
