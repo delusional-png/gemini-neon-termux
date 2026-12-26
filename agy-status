@@ -3,12 +3,15 @@ set -euo pipefail
 
 CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
 WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+NATIVE_STATE_DIR="$HOME/.local/state/agy-at-home"
+
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$CONFIG_FILE"
 fi
 
 PORT="${AGY_MCP_PORT:-8791}"
+RUNTIME_MODE="${RUNTIME_MODE:-proot}"
 
 port_open() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&- 3<&-; return 0; }
@@ -35,6 +38,7 @@ if [[ -f "$WATCHDOG_PID_FILE" ]]; then
   [[ -n "$WD_PID" ]] && kill -0 "$WD_PID" 2>/dev/null && WD_UP="RUNNING (pid $WD_PID)"
 fi
 
+echo "Runtime Mode            : $RUNTIME_MODE ($([[ "$RUNTIME_MODE" == "native" ]] && echo 'Termux' || echo 'Ubuntu proot'))"
 echo "MCP Server (port $PORT) : $MCP_UP"
 echo "ngrok Tunnel (port 4040): $NGROK_UP"
 echo "Auto-Reconnect Watchdog : $WD_UP"
@@ -45,7 +49,11 @@ if [[ "${HANDOFF_MODE:-0}" == "1" ]]; then
   echo "Handoff Mode            : ON (HANDOFF.md)"
 fi
 
-PASS="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' 2>/dev/null || true)"
+if [[ "$RUNTIME_MODE" == "native" ]]; then
+  PASS="$(cat "$NATIVE_STATE_DIR/passphrase" 2>/dev/null || true)"
+else
+  PASS="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' 2>/dev/null || true)"
+fi
 if [[ -n "$PASS" ]]; then
   echo "Passphrase              : $PASS"
 fi

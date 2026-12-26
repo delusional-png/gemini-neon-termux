@@ -3,6 +3,7 @@ set -euo pipefail
 
 CONFIG_DIR="$HOME/.config/gemini-neon-termux"
 CONFIG_FILE="$CONFIG_DIR/config.env"
+SHARE_DIR="$HOME/.local/share/gemini-neon-termux"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ ! -d "/data/data/com.termux" ]]; then
@@ -67,7 +68,7 @@ proot-distro login ubuntu -- bash -euo pipefail -c "
   rm -rf /var/lib/apt/lists/*
 "
 
-echo "==> 4/6 Applying Android proot, privacy, and token-saving patches to server.py..."
+echo "==> 4/6 Applying Android, privacy, and token-saving patches to server.py..."
 proot-distro login ubuntu -- python3 - < "$SCRIPT_DIR/apply_patches.py"
 
 echo "==> 5/6 Configuring ngrok & workspace..."
@@ -100,14 +101,17 @@ HIDDEN_LIST="${HIDDEN_LIST:-$DEFAULT_HIDDEN}"
 
 proot-distro login ubuntu -- su - agy -c "ngrok config add-authtoken \"$NGROK_TOKEN\""
 
-mkdir -p "$CONFIG_DIR"
-chmod 700 "$CONFIG_DIR"
+mkdir -p "$CONFIG_DIR" "$SHARE_DIR"
+chmod 700 "$CONFIG_DIR" "$SHARE_DIR"
+install -m 644 "$SCRIPT_DIR/apply_patches.py" "$SHARE_DIR/apply_patches.py"
 cat > "$CONFIG_FILE" <<EOF
 NGROK_DOMAIN="$NGROK_DOMAIN"
 AGY_MCP_PORT=8791
 WORKSPACE_DIR="$WORKSPACE_DIR"
 HIDDEN_FOLDERS="$HIDDEN_LIST"
 HANDOFF_MODE=0
+RUNTIME_MODE="proot"
+NATIVE_ALLOW_PKG_INSTALL=1
 EOF
 chmod 600 "$CONFIG_FILE"
 
@@ -136,6 +140,7 @@ fi
 echo ""
 echo "Setup complete!"
 echo "Next steps:"
-echo "  1. Run: agy-start"
+echo "  1. Run: agy-start            (Ubuntu proot default)"
+echo "     Or : agy-start --native   (optional native Termux mode)"
 echo "  2. Open https://gemini.google.com/customize/connectors -> + Custom"
 echo "  3. Paste the printed MCP Server URL and Passphrase (one time only)."

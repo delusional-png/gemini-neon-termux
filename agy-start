@@ -3,6 +3,11 @@ set -euo pipefail
 
 CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
 WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+NATIVE_BASE="$HOME/.local/share/gemini-neon-termux"
+NATIVE_REPO="$NATIVE_BASE/agy-at-home"
+NATIVE_SERVER_DIR="$NATIVE_REPO/server"
+NATIVE_STATE_DIR="$HOME/.local/state/agy-at-home"
+
 if [[ ! -f "$CONFIG_FILE" ]]; then
   echo "Error: Config not found at $CONFIG_FILE. Run ./install.sh first." >&2
   exit 1
@@ -14,8 +19,58 @@ PORT="${AGY_MCP_PORT:-8791}"
 PUBLIC_URL="https://${NGROK_DOMAIN}"
 NGROK_LOG="$HOME/ngrok.log"
 AGY_LOG="$HOME/agy_mcp.log"
+RUNTIME_MODE="${RUNTIME_MODE:-proot}"
+NATIVE_ALLOW_PKG_INSTALL="${NATIVE_ALLOW_PKG_INSTALL:-1}"
+
 FORCE_RESTART=0
-[[ "${1:-}" == "--restart" ]] && FORCE_RESTART=1
+SWITCH_MODE=""
+for arg in "$@"; do
+  case "$arg" in
+    --restart) FORCE_RESTART=1 ;;
+    --native)  SWITCH_MODE="native" ;;
+    --proot)   SWITCH_MODE="proot" ;;
+    -h|--help)
+      echo "Usage: agy-start [--restart | --native | --proot]"
+      echo "  --restart  Force restart both ngrok tunnel and MCP server"
+      echo "  --native   Switch RUNTIME_MODE to native Termux (faster, direct Termux access) and restart MCP"
+      echo "  --proot    Switch RUNTIME_MODE to Ubuntu proot (default) and restart MCP"
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown option '$arg'. Use --help for usage." >&2
+      exit 1
+      ;;
+  esac
+done
+
+set_config_key() {
+  local key="$1"
+  local val="$2"
+  local tmp
+  tmp="$(mktemp)"
+  if grep -q "^${key}=" "$CONFIG_FILE"; then
+    awk -v k="$key" -v v="$val" 'BEGIN{FS=OFS="="} $1==k{$0=k"="v} {print}' "$CONFIG_FILE" > "$tmp"
+  else
+    cat "$CONFIG_FILE" > "$tmp"
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+  fi
+  mv "$tmp" "$CONFIG_FILE"
+  chmod 600 "$CONFIG_FILE"
+}
+
+MODE_CHANGED=0
+if [[ -n "$SWITCH_MODE" ]]; then
+  if [[ "$RUNTIME_MODE" != "$SWITCH_MODE" ]]; then
+    MODE_CHANGED=1
+  fi
+  RUNTIME_MODE="$SWITCH_MODE"
+  set_config_key "RUNTIME_MODE" "\"${RUNTIME_MODE}\""
+fi
+
+if [[ "$RUNTIME_MODE" != "proot" && "$RUNTIME_MODE" != "native" ]]; then
+  echo "Error: Invalid RUNTIME_MODE='$RUNTIME_MODE' in $CONFIG_FILE (expected 'proot' or 'native')." >&2
+  exit 1
+fi
 
 # Build colon-separated hidden paths list
 HIDDEN_COLON=""
@@ -52,23 +107,114 @@ watchdog_running() {
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+find_patch_script() {
+  for cand in \
+    "$NATIVE_BASE/apply_patches.py" \
+    "$HOME/gemini-neon-termux/apply_patches.py"; do
+    if [[ -f "$cand" ]]; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+sync_state_to_native() {
+  mkdir -p "$NATIVE_STATE_DIR"
+  chmod 700 "$NATIVE_STATE_DIR"
+  if [[ -f "$NATIVE_STATE_DIR/oauth.json" && -f "$NATIVE_STATE_DIR/passphrase" ]]; then
+    return 0
+  fi
+  if command -v proot-distro >/dev/null 2>&1; then
+    local proot_pass proot_oauth
+    proot_pass="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null' 2>/dev/null || true)"
+    proot_oauth="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/oauth.json" 2>/dev/null' 2>/dev/null || true)"
+    if [[ -n "$proot_pass" && ! -f "$NATIVE_STATE_DIR/passphrase" ]]; then
+      printf '%s\n' "$proot_pass" > "$NATIVE_STATE_DIR/passphrase"
+      chmod 600 "$NATIVE_STATE_DIR/passphrase"
+    fi
+    if [[ -n "$proot_oauth" && ! -f "$NATIVE_STATE_DIR/oauth.json" ]]; then
+      printf '%s\n' "$proot_oauth" > "$NATIVE_STATE_DIR/oauth.json"
+      chmod 600 "$NATIVE_STATE_DIR/oauth.json"
+    fi
+  fi
+}
+
+ensure_native_runtime() {
+  mkdir -p "$NATIVE_BASE"
+  chmod 700 "$NATIVE_BASE"
+
+  if [[ ! -d "$NATIVE_REPO/.git" ]]; then
+    echo "Setting up native Termux MCP runtime (one-time)..."
+    pkg install -y python python-pip git >/dev/null 2>&1 || true
+    # Prebuilt Termux native extensions prevent slow Rust builds in pip
+    pkg install -y python-pydantic-core python-cryptography >/dev/null 2>&1 || true
+    git clone https://github.com/Wizhill05/agy-at-home.git "$NATIVE_REPO"
+  fi
+
+  if [[ ! -x "$NATIVE_SERVER_DIR/.venv/bin/python" ]]; then
+    echo "Installing native Python dependencies..."
+    python3 -m venv --system-site-packages "$NATIVE_SERVER_DIR/.venv"
+    "$NATIVE_SERVER_DIR/.venv/bin/pip" install --quiet --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0"
+  fi
+
+  local patch_script
+  if patch_script="$(find_patch_script)"; then
+    python3 "$patch_script" "$NATIVE_SERVER_DIR/server.py" >/dev/null
+  else
+    echo "Error: apply_patches.py not found. Re-run update.sh from your gemini-neon-termux folder." >&2
+    exit 1
+  fi
+
+  sync_state_to_native
+}
+
 start_ngrok() {
   pkill -f "ngrok http" 2>/dev/null || true
   sleep 0.3
-  nohup proot-distro login ubuntu -- su - agy -c     "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn"     >"$NGROK_LOG" 2>&1 </dev/null &
+  if command -v proot-distro >/dev/null 2>&1 && proot-distro login ubuntu -- true >/dev/null 2>&1; then
+    nohup proot-distro login ubuntu -- su - agy -c \
+      "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
+      >"$NGROK_LOG" 2>&1 </dev/null &
+  elif command -v ngrok >/dev/null 2>&1; then
+    nohup ngrok http --url="${NGROK_DOMAIN}" "${PORT}" --log=stdout --log-level=warn \
+      >"$NGROK_LOG" 2>&1 </dev/null &
+  else
+    echo "Error: ngrok not found in Ubuntu proot or Termux PATH." >&2
+    return 1
+  fi
 }
 
 start_mcp() {
   pkill -f "agy-at-home/server" 2>/dev/null || true
   pkill -f "uv run server.py" 2>/dev/null || true
-  pkill -f "\.venv/bin/python server\.py" 2>/dev/null || true
+  pkill -f "\.venv/bin/python.*server\.py" 2>/dev/null || true
   sleep 0.3
   local handoff_val="${HANDOFF_MODE:-0}"
-  local extra_env=""
-  [[ -d "$HOME/.config/gh" ]] && extra_env+=" GH_CONFIG_DIR="${HOME}/.config/gh""
-  [[ -f "$HOME/.gitconfig" ]] && extra_env+=" GIT_CONFIG_GLOBAL="${HOME}/.gitconfig""
-  local inner_cmd="export PATH="\$HOME/.local/bin:\$PATH"; cd ~/agy-at-home/server && WORKSPACE="${WORKSPACE_DIR}" AGY_AT_HOME_HIDDEN="${HIDDEN_COLON}" PUBLIC_URL="${PUBLIC_URL}" PORT="${PORT}" HANDOFF_MODE="${handoff_val}"${extra_env} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
-  nohup proot-distro login ubuntu -- su - agy -c "$inner_cmd"     >"$AGY_LOG" 2>&1 </dev/null &
+  local allow_pkg="${NATIVE_ALLOW_PKG_INSTALL:-1}"
+
+  if [[ "$RUNTIME_MODE" == "native" ]]; then
+    ensure_native_runtime
+    (
+      cd "$NATIVE_SERVER_DIR"
+      WORKSPACE="${WORKSPACE_DIR}" \
+      AGY_AT_HOME_HIDDEN="${HIDDEN_COLON}" \
+      PUBLIC_URL="${PUBLIC_URL}" \
+      PORT="${PORT}" \
+      HANDOFF_MODE="${handoff_val}" \
+      NATIVE_ALLOW_PKG_INSTALL="${allow_pkg}" \
+      STATE_DIR="${NATIVE_STATE_DIR}" \
+      nohup "$NATIVE_SERVER_DIR/.venv/bin/python" "$NATIVE_SERVER_DIR/server.py" \
+        >"$AGY_LOG" 2>&1 </dev/null &
+    )
+  else
+    local extra_env=""
+    [[ -d "$HOME/.config/gh" ]] && extra_env+=" GH_CONFIG_DIR=\"${HOME}/.config/gh\""
+    [[ -f "$HOME/.gitconfig" ]] && extra_env+=" GIT_CONFIG_GLOBAL=\"${HOME}/.gitconfig\""
+    local inner_cmd="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${handoff_val}\" NATIVE_ALLOW_PKG_INSTALL=\"${allow_pkg}\"${extra_env} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
+    nohup proot-distro login ubuntu -- su - agy -c "$inner_cmd" \
+      >"$AGY_LOG" 2>&1 </dev/null &
+  fi
 }
 
 start_watchdog() {
@@ -93,11 +239,21 @@ start_watchdog() {
 }
 
 read_passphrase() {
-  proot-distro login ubuntu -- su - agy -c     'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1'     2>/dev/null || true
+  if [[ "$RUNTIME_MODE" == "native" ]]; then
+    cat "$NATIVE_STATE_DIR/passphrase" 2>/dev/null || true
+  else
+    proot-distro login ubuntu -- su - agy -c \
+      'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' \
+      2>/dev/null || true
+  fi
 }
 
 if command -v termux-wake-lock >/dev/null 2>&1; then
   termux-wake-lock 2>/dev/null || true
+fi
+
+if [[ "$RUNTIME_MODE" == "native" ]] && { [[ "$FORCE_RESTART" == "1" || "$MODE_CHANGED" == "1" ]] || ! port_open "$PORT"; }; then
+  ensure_native_runtime
 fi
 
 if [[ "$FORCE_RESTART" == "1" ]]; then
@@ -107,10 +263,21 @@ if [[ "$FORCE_RESTART" == "1" ]]; then
   fi
   echo "Restarting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
   start_ngrok
-  echo "Restarting agy-at-home MCP server..."
+  echo "Restarting agy-at-home MCP server ($RUNTIME_MODE mode)..."
+  start_mcp
+elif [[ "$MODE_CHANGED" == "1" ]]; then
+  if watchdog_running; then
+    kill "$(cat "$WATCHDOG_PID_FILE")" 2>/dev/null || true
+    rm -f "$WATCHDOG_PID_FILE"
+  fi
+  if ! tunnel_live; then
+    echo "Starting static ngrok tunnel ($NGROK_DOMAIN -> $PORT)..."
+    start_ngrok
+  fi
+  echo "Switching agy-at-home MCP server to $RUNTIME_MODE mode..."
   start_mcp
 elif port_open "$PORT" && tunnel_live; then
-  echo "Gemini MCP is already running."
+  echo "Gemini MCP is already running ($RUNTIME_MODE mode)."
 else
   # Preserve a healthy MCP server (and Gemini's cached session ID) if only ngrok dropped.
   if ! tunnel_live; then
@@ -118,7 +285,7 @@ else
     start_ngrok
   fi
   if ! port_open "$PORT"; then
-    echo "Starting agy-at-home MCP server..."
+    echo "Starting agy-at-home MCP server ($RUNTIME_MODE mode)..."
     start_mcp
   else
     echo "Keeping existing agy-at-home MCP server alive (session preserved)."
@@ -137,6 +304,7 @@ if port_open "$PORT" && tunnel_live; then
   PASS="$(read_passphrase)"
   echo ""
   echo "Gemini MCP is ONLINE"
+  echo "  Runtime Mode   : ${RUNTIME_MODE} ($([[ "$RUNTIME_MODE" == "native" ]] && echo 'Termux' || echo 'Ubuntu proot'))"
   echo "  MCP Server URL : ${PUBLIC_URL}/mcp"
   echo "  Passphrase     : ${PASS:-"(not generated yet - check ~/agy_mcp.log)"}"
   echo "  Workspace      : ${WORKSPACE_DIR}"

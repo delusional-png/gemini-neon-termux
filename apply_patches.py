@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Apply Termux privacy & token-saving patches to Wizhill05/agy-at-home server.py.
+"""Apply Termux privacy, native-mode, and token-saving patches to Wizhill05/agy-at-home server.py.
 
-Idempotent: safe to re-run after `git pull` on agy-at-home.
+Idempotent: safe to re-run after `git pull` on agy-at-home or across upgrades from v1/v2 guards.
 """
 
 import pathlib
@@ -15,6 +15,7 @@ DEFAULT_SERVERS = [
     pathlib.Path(
         "/data/data/com.termux/files/usr/var/lib/proot-distro/installed-rootfs/ubuntu/home/agy/agy-at-home/server/server.py"
     ),
+    pathlib.Path.home() / ".local/share/gemini-neon-termux/agy-at-home/server/server.py",
 ]
 PROOT_SERVER = pathlib.Path("/home/agy/agy-at-home/server/server.py")
 
@@ -50,12 +51,12 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_check, new_check, 1)
         applied.append("enforce HIDDEN in workspace mode")
 
-    # 2. Android proot compatibility: fallback when bwrap is unavailable
+    # 2. Android proot & native Termux compatibility: fallback when bwrap is unavailable
     old_bwrap = 'BWRAP = system_binary("bwrap")'
-    new_bwrap = 'BWRAP = None  # Android proot cannot run bubblewrap user namespaces'
+    new_bwrap = 'BWRAP = None  # Android proot/Termux cannot run bubblewrap user namespaces'
     if old_bwrap in src:
         src = src.replace(old_bwrap, new_bwrap, 1)
-        applied.append("proot bwrap fallback (BWRAP=None)")
+        applied.append("Android bwrap fallback (BWRAP=None)")
 
     old_run = (
         "    if FULL:\n"
@@ -63,54 +64,81 @@ def patch_server(srv: pathlib.Path) -> None:
         "    else:\n"
         "        argv, workdir = sandbox_argv(command), None"
     )
-    new_run = (
+    old_proot_run = (
         "    if BWRAP is None:\n"
-        '        argv, workdir = ["/bin/bash", "-lc", command], resolve(cwd)\n'
+        '        argv, workdir = ["/bin/bash", "-lc", command], resolve(cwd)'
+    )
+    new_bash_branch = (
+        "    if BWRAP is None:\n"
+        '        _prefix = os.environ.get("PREFIX", "")\n'
+        '        _bash = os.path.join(_prefix, "bin", "bash") if _prefix else ""\n'
+        '        if not (_bash and os.path.exists(_bash)):\n'
+        '            _bash = "/bin/bash"\n'
+        '        argv, workdir = [_bash, "-lc", command], resolve(cwd)'
+    )
+    new_run = (
+        new_bash_branch + "\n"
         "    elif FULL:\n"
         "        argv, workdir = full_sandbox_argv(command, resolve(cwd)), None\n"
         "    else:\n"
         "        argv, workdir = sandbox_argv(command), None"
     )
-    if "if BWRAP is None:" not in src and old_run in src:
+    if old_proot_run in src:
+        src = src.replace(old_proot_run, new_bash_branch, 1)
+        applied.append("upgrade bash fallback for native Termux ($PREFIX/bin/bash)")
+    elif "if BWRAP is None:" not in src and old_run in src:
         src = src.replace(old_run, new_run, 1)
-        applied.append("proot bash fallback in run_command")
+        applied.append("Android bash fallback in run_command ($PREFIX/bin/bash)")
 
-    # 3. Best-effort proot safety guard for run_command (with dynamic AGY_AT_HOME_HIDDEN sync)
-    guard_marker = "# --- PROOT_SAFETY_GUARD ---"
+    # 3. Best-effort safety guard v3 (proot + native Termux $PREFIX/pkg protection + AGY_AT_HOME_HIDDEN sync)
+    guard_v1_marker = "# --- PROOT_SAFETY_GUARD ---"
     guard_v2_marker = "# --- PROOT_SAFETY_GUARD_V2 ---"
+    guard_v3_marker = "# --- PROOT_SAFETY_GUARD_V3 ---"
     guard_anchor = "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-    guard_v2_block = (
+    guard_v3_block = (
         "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-        "    # --- PROOT_SAFETY_GUARD_V2 ---\n"
+        "    # --- PROOT_SAFETY_GUARD_V3 ---\n"
         "    _blocked_patterns = [\n"
         r'        r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
         r'        r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
-        r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|ngrok\.yml|passphrase)",' + "\n"
+        r'        r"\brm\s+[^\n]*(\$PREFIX|\$\{PREFIX\}|/data/data/com\.termux/files/usr)",' + "\n"
+        r'        r">\s*[^\s]*(\$PREFIX|\$\{PREFIX\}|/data/data/com\.termux/files/usr)",' + "\n"
+        r'        r"\b(pkg|apt|apt-get|dpkg)\s+(uninstall|remove|purge|autoremove|--remove|--purge|-r\b|-P\b)",' + "\n"
+        r'        r"\btermux-reset\b",' + "\n"
+        r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|\.local/share/gemini-neon-termux|\.local/state/agy-at-home|ngrok\.yml|passphrase)",' + "\n"
         r'        r"(\bmkfs\b|\bdd\s+if=)",' + "\n"
         "    ]\n"
+        '    if os.environ.get("NATIVE_ALLOW_PKG_INSTALL", "1") == "0":\n'
+        r'        _blocked_patterns.append(r"\b(pkg|apt|apt-get)\s+(install|upgrade|full-upgrade|reinstall)\b")' + "\n"
         "    for _pat in _blocked_patterns:\n"
         "        if re.search(_pat, command):\n"
-        '            raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
+        '            raise ValueError("Blocked by Termux safety guard: command matches a protected path or destructive pattern.")\n'
         '    for _hp in os.environ.get("AGY_AT_HOME_HIDDEN", "").split(":"):\n'
         "        _hp = _hp.strip()\n"
         "        if not _hp:\n"
         "            continue\n"
         "        _rel = os.path.relpath(_hp, ROOT) if _hp.startswith(ROOT + os.sep) else None\n"
         "        if _hp in command or (_rel and _rel != '.' and re.search(r'(^|[\\s/\"\\'])' + re.escape(_rel) + r'($|[\\s/\"\\'])', command)):\n"
-        '            raise ValueError("Blocked by proot safety guard: command references a protected hidden folder.")\n'
+        '            raise ValueError("Blocked by Termux safety guard: command references a protected hidden folder.")\n'
     )
-    if guard_v2_marker not in src:
-        if guard_marker in src:
-            # Upgrade v1 guard in place
+    if guard_v3_marker not in src:
+        if guard_v2_marker in src and guard_anchor in src:
+            start_idx = src.index(guard_anchor)
+            end_marker = 'raise ValueError("Blocked by proot safety guard: command references a protected hidden folder.")\n'
+            if end_marker in src[start_idx:]:
+                end_idx = src.index(end_marker, start_idx) + len(end_marker)
+                src = src[:start_idx] + guard_v3_block + src[end_idx:]
+                applied.append("Termux safety guard v3 (upgraded from v2; blocks pkg uninstall & $PREFIX writes)")
+        elif guard_v1_marker in src and guard_anchor in src:
             start_idx = src.index(guard_anchor)
             end_marker = 'raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
             if end_marker in src[start_idx:]:
                 end_idx = src.index(end_marker, start_idx) + len(end_marker)
-                src = src[:start_idx] + guard_v2_block + src[end_idx:]
-                applied.append("proot safety guard v2 (synced with AGY_AT_HOME_HIDDEN)")
+                src = src[:start_idx] + guard_v3_block + src[end_idx:]
+                applied.append("Termux safety guard v3 (upgraded from v1; blocks pkg uninstall & $PREFIX writes)")
         elif guard_anchor in src:
-            src = src.replace(guard_anchor, guard_v2_block, 1)
-            applied.append("proot safety guard v2 (synced with AGY_AT_HOME_HIDDEN)")
+            src = src.replace(guard_anchor, guard_v3_block, 1)
+            applied.append("Termux safety guard v3 (synced with AGY_AT_HOME_HIDDEN, blocks pkg uninstall & $PREFIX writes)")
 
     # 4. Token-saving caps & compact-output + opt-in HANDOFF_MODE instructions
     compact_instr = (
@@ -166,7 +194,6 @@ def patch_server(srv: pathlib.Path) -> None:
     if old_to in src:
         src = src.replace(old_to, new_to, 1)
         applied.append("session_idle_timeout=None")
-
 
     # 7. Resurrect missing authenticated sessions instead of returning 404 (fixes Gemini 404 -> 401 drop)
     res_marker = "# --- STALE_SESSION_RESURRECTION ---"

@@ -91,12 +91,26 @@ Now connect it in **Gemini** (or any other remote MCP client) **once**:
 You do **not** need to keep Termux awake in the background. Close Termux whenever you're done; your Gemini connector stays saved permanently.
 
 ```bash
-agy-start          # Start/heal MCP server + static ngrok tunnel + auto-reconnect watchdog
+agy-start           # Start/heal MCP server + static ngrok tunnel + auto-reconnect watchdog
+agy-start --native  # Switch to optional native Termux mode (faster, direct Termux access)
+agy-start --proot   # Switch back to Ubuntu proot mode (default)
 agy-start --restart # Force a clean restart of both MCP server and ngrok
-agy-status         # Check MCP server, live tunnel health, watchdog, URL, and passphrase
-agy-stop           # Stop MCP server, tunnel, and watchdog cleanly (releases wake-lock)
-agy-stop --revoke  # Stop, wipe OAuth tokens, and rotate passphrase on next start
+agy-status          # Check runtime mode, MCP server, live tunnel health, watchdog & passphrase
+agy-stop            # Stop MCP server, tunnel, and watchdog cleanly (releases wake-lock)
+agy-stop --revoke   # Stop, wipe OAuth tokens (both modes), and rotate passphrase on next start
 ```
+
+### Optional: Native Termux Mode (`agy-start --native`)
+
+By default, `agy-at-home` runs inside Ubuntu `proot` (`RUNTIME_MODE="proot"`). If you want faster file/Git/Python performance and direct access to native Termux tools (`pkg`, Wireless `adb`, local scripts) while keeping Ubuntu `proot` intact on standby, switch on demand:
+
+```bash
+agy-start --native   # One-time native venv bootstrap + migrates OAuth session automatically
+agy-start --proot    # Switch back to Ubuntu proot anytime
+```
+
+* **Zero re-pairing:** Switching to `--native` automatically copies your existing `passphrase` and `oauth.json` so your connected Gemini/MCP client stays paired.
+* **Termux system guardrails:** Safety guard v3 blocks `pkg`/`apt`/`dpkg` uninstall/remove/purge, `termux-reset`, `rm` or shell redirections targeting `$PREFIX` (`/data/data/com.termux/files/usr`), and direct access to the native MCP runtime/state directories. To also block `pkg install`/`upgrade` in native mode, set `NATIVE_ALLOW_PKG_INSTALL=0` in `~/.config/gemini-neon-termux/config.env` and restart.
 
 ### Safe One-Command Update (Preserves Config & Auth)
 
@@ -171,6 +185,13 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 ---
 
 ## Updates
+
+### v1.3.0 (2026-12-26)
+* **Optional native Termux mode (`agy-start --native` / `--proot`):** Added an opt-in `RUNTIME_MODE` switch (default remains `proot` so existing workflows are untouched). Switching to `--native` runs `agy-at-home` directly in native Termux for faster file/Git/Python performance and direct Termux/`adb` access while keeping Ubuntu `proot` intact on standby.
+* **Seamless OAuth session migration:** First-time switch to `--native` automatically copies `passphrase` and `oauth.json` from Ubuntu `proot` into `~/.local/state/agy-at-home/` so connected MCP clients stay paired without re-linking.
+* **Native `$PREFIX/bin/bash` compatibility (`apply_patches.py`):** Replaced hardcoded `/bin/bash` fallback with dynamic `$PREFIX/bin/bash` detection so `run_command` works cleanly in both native Termux and Ubuntu `proot`.
+* **Termux safety guard v3 (`apply_patches.py`):** Upgrades v1/v2 guards in place to block `pkg`/`apt`/`dpkg` removals (`uninstall`/`remove`/`purge`/`-r`/`-P`), `termux-reset`, `rm`/redirections targeting `$PREFIX` (`/data/data/com.termux/files/usr`), and direct access to `~/.local/share/gemini-neon-termux` and `~/.local/state/agy-at-home`. Added opt-in `NATIVE_ALLOW_PKG_INSTALL=0` toggle in `config.env` to also block package installs/upgrades.
+* **Full multi-mode support in `agy-status`, `agy-stop`, `install.sh`, and `update.sh`:** Displays active runtime mode, revokes tokens across both modes on `--revoke`, and updates/re-patches both `proot` and native runtimes automatically.
 
 ### v1.2.4 (2026-12-23)
 * **Stale-session resurrection (`apply_patches.py`):** Patches `StreamableHTTPSessionManager._handle_stateful_request` so valid OAuth-authenticated `POST /mcp` requests with a missing `mcp-session-id` (e.g. after `server.py` restarts or Android kills it) are transparently served via `_handle_stateless_request` with `200 OK` and the same session ID header instead of returning `404` and triggering Gemini's `404 -> 401` disconnect loop.

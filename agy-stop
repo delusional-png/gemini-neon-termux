@@ -2,6 +2,8 @@
 set -euo pipefail
 
 WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+NATIVE_STATE_DIR="$HOME/.local/state/agy-at-home"
+
 if [[ -f "$WATCHDOG_PID_FILE" ]]; then
   WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
   [[ -n "$WD_PID" ]] && kill "$WD_PID" 2>/dev/null || true
@@ -11,14 +13,17 @@ fi
 pkill -f "ngrok http" 2>/dev/null || true
 pkill -f "agy-at-home/server" 2>/dev/null || true
 pkill -f "uv run server.py" 2>/dev/null || true
-pkill -f "\.venv/bin/python server\.py" 2>/dev/null || true
+pkill -f "\.venv/bin/python.*server\.py" 2>/dev/null || true
 
 if command -v termux-wake-unlock >/dev/null 2>&1; then
   termux-wake-unlock 2>/dev/null || true
 fi
 
 if [[ "${1:-}" == "--revoke" ]]; then
-  proot-distro login ubuntu -- su - agy -c     'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"'     2>/dev/null || true
+  proot-distro login ubuntu -- su - agy -c \
+    'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"' \
+    2>/dev/null || true
+  rm -f "$NATIVE_STATE_DIR/passphrase" "$NATIVE_STATE_DIR/oauth.json" 2>/dev/null || true
   echo "Stopped Gemini MCP server, revoked all OAuth tokens, and cleared passphrase."
   echo "Next agy-start will generate a brand-new passphrase."
 else
