@@ -90,14 +90,15 @@ def patch_server(srv: pathlib.Path) -> None:
         src = src.replace(old_run, new_run, 1)
         applied.append("Android bash fallback in run_command ($PREFIX/bin/bash)")
 
-    # 3. Best-effort safety guard v3 (proot + native Termux $PREFIX/pkg protection + AGY_AT_HOME_HIDDEN sync)
+    # 3. Best-effort safety guard v4 (proot + native Termux $PREFIX/pkg protection + scoped passphrase path + AGY_AT_HOME_HIDDEN sync)
     guard_v1_marker = "# --- PROOT_SAFETY_GUARD ---"
     guard_v2_marker = "# --- PROOT_SAFETY_GUARD_V2 ---"
     guard_v3_marker = "# --- PROOT_SAFETY_GUARD_V3 ---"
+    guard_v4_marker = "# --- PROOT_SAFETY_GUARD_V4 ---"
     guard_anchor = "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-    guard_v3_block = (
+    guard_v4_block = (
         "    timeout_seconds = max(1, min(timeout_seconds, 600))\n"
-        "    # --- PROOT_SAFETY_GUARD_V3 ---\n"
+        "    # --- PROOT_SAFETY_GUARD_V4 ---\n"
         "    _blocked_patterns = [\n"
         r'        r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
         r'        r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(/\s*$|/\*|~|\$HOME|/data/data/com\.termux|/sdcard)",' + "\n"
@@ -105,7 +106,7 @@ def patch_server(srv: pathlib.Path) -> None:
         r'        r">\s*[^\s]*(\$PREFIX|\$\{PREFIX\}|/data/data/com\.termux/files/usr)",' + "\n"
         r'        r"\b(pkg|apt|apt-get|dpkg)\s+(uninstall|remove|purge|autoremove|--remove|--purge|-r\b|-P\b)",' + "\n"
         r'        r"\btermux-reset\b",' + "\n"
-        r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|\.local/share/gemini-neon-termux|\.local/state/agy-at-home|ngrok\.yml|passphrase)",' + "\n"
+        r'        r"(\.ssh|\.gnupg|\.aws|\.android|\.config/gh|gemini-neon-termux/config\.env|\.local/share/gemini-neon-termux|\.local/state/agy-at-home|ngrok\.yml|agy-at-home/passphrase)",' + "\n"
         r'        r"(\bmkfs\b|\bdd\s+if=)",' + "\n"
         "    ]\n"
         '    if os.environ.get("NATIVE_ALLOW_PKG_INSTALL", "1") == "0":\n'
@@ -121,31 +122,41 @@ def patch_server(srv: pathlib.Path) -> None:
         "        if _hp in command or (_rel and _rel != '.' and re.search(r'(^|[\\s/\"\\'])' + re.escape(_rel) + r'($|[\\s/\"\\'])', command)):\n"
         '            raise ValueError("Blocked by Termux safety guard: command references a protected hidden folder.")\n'
     )
-    if guard_v3_marker not in src:
-        if guard_v2_marker in src and guard_anchor in src:
+    if guard_v4_marker not in src:
+        if guard_v3_marker in src and guard_anchor in src:
+            start_idx = src.index(guard_anchor)
+            end_marker = 'raise ValueError("Blocked by Termux safety guard: command references a protected hidden folder.")\n'
+            if end_marker in src[start_idx:]:
+                end_idx = src.index(end_marker, start_idx) + len(end_marker)
+                src = src[:start_idx] + guard_v4_block + src[end_idx:]
+                applied.append("Termux safety guard v4 (upgraded from v3; scoped passphrase path)")
+        elif guard_v2_marker in src and guard_anchor in src:
             start_idx = src.index(guard_anchor)
             end_marker = 'raise ValueError("Blocked by proot safety guard: command references a protected hidden folder.")\n'
             if end_marker in src[start_idx:]:
                 end_idx = src.index(end_marker, start_idx) + len(end_marker)
-                src = src[:start_idx] + guard_v3_block + src[end_idx:]
-                applied.append("Termux safety guard v3 (upgraded from v2; blocks pkg uninstall & $PREFIX writes)")
+                src = src[:start_idx] + guard_v4_block + src[end_idx:]
+                applied.append("Termux safety guard v4 (upgraded from v2; blocks pkg uninstall & $PREFIX writes)")
         elif guard_v1_marker in src and guard_anchor in src:
             start_idx = src.index(guard_anchor)
             end_marker = 'raise ValueError("Blocked by proot safety guard: command matches a protected path or destructive pattern.")\n'
             if end_marker in src[start_idx:]:
                 end_idx = src.index(end_marker, start_idx) + len(end_marker)
-                src = src[:start_idx] + guard_v3_block + src[end_idx:]
-                applied.append("Termux safety guard v3 (upgraded from v1; blocks pkg uninstall & $PREFIX writes)")
+                src = src[:start_idx] + guard_v4_block + src[end_idx:]
+                applied.append("Termux safety guard v4 (upgraded from v1; blocks pkg uninstall & $PREFIX writes)")
         elif guard_anchor in src:
-            src = src.replace(guard_anchor, guard_v3_block, 1)
-            applied.append("Termux safety guard v3 (synced with AGY_AT_HOME_HIDDEN, blocks pkg uninstall & $PREFIX writes)")
+            src = src.replace(guard_anchor, guard_v4_block, 1)
+            applied.append("Termux safety guard v4 (synced with AGY_AT_HOME_HIDDEN, blocks pkg uninstall & $PREFIX writes)")
 
-    # 4. Token-saving caps & compact-output + opt-in HANDOFF_MODE instructions
+    # 4. Token-saving caps & compact-output + opt-in HANDOFF_MODE / MESH_MODE instructions
     compact_instr = (
         '+ " Prefer edit_file for small changes and read a file before editing it. Keep tool outputs compact: use search or targeted offset/limit reads, pipe verbose shell output through head/tail/grep, and avoid dumping full logs or large files."'
     )
     handoff_suffix = (
         ' + (" After major milestones or before ending a long session, keep a concise HANDOFF.md in the workspace root (repo, branch, changes, next step) so another chat or account can resume seamlessly." if os.environ.get("HANDOFF_MODE") == "1" else "")'
+    )
+    mesh_suffix = (
+        ' + (" For multi-account shared memory and RAM-safe builds, run `agy-ctl brief` to sync context, wrap heavy compiles in `agy-ctl build`, and log checkpoints with `agy-ctl handoff`." if os.environ.get("MESH_MODE") == "1" else "")'
     )
     replacements = [
         ("MAX_OUTPUT = 30_000", "MAX_OUTPUT = 12_000", "MAX_OUTPUT=12_000"),
@@ -167,8 +178,8 @@ def patch_server(srv: pathlib.Path) -> None:
         ),
         (
             '+ " Prefer edit_file for small changes and read a file before editing it."',
-            compact_instr + handoff_suffix,
-            "compact-output + opt-in HANDOFF_MODE instructions",
+            compact_instr + handoff_suffix + mesh_suffix,
+            "compact-output + opt-in HANDOFF_MODE / MESH_MODE instructions",
         ),
     ]
 
@@ -180,6 +191,9 @@ def patch_server(srv: pathlib.Path) -> None:
     if 'HANDOFF_MODE' not in src and compact_instr in src:
         src = src.replace(compact_instr, compact_instr + handoff_suffix, 1)
         applied.append("opt-in HANDOFF_MODE instruction")
+    if 'MESH_MODE' not in src and handoff_suffix in src:
+        src = src.replace(handoff_suffix, handoff_suffix + mesh_suffix, 1)
+        applied.append("opt-in MESH_MODE instruction")
 
     # 5. Keep-alive tuning behind ngrok (uvicorn default is 5s, causing frequent mid-chat resets)
     old_uv = 'uvicorn.run(logged, host="127.0.0.1", port=PORT, log_level="info", proxy_headers=True)'

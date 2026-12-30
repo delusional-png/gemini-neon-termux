@@ -1,5 +1,21 @@
 # Release Notes
 
+## v1.3.3 (2026-12-31) — Connection Stability Fixes & Optional `agy-mesh` Add-on
+
+Improves connection stability during long sessions and restarts without changing your existing Termux workflow, and bundles the multi-account `agy-mesh` toolkit as an opt-in add-on under `addons/agy-mesh/`.
+
+### Core Stability & Performance Fixes
+* **Watchdog `tunnel_live` 2-strike debounce (`agy-start`):** Waits 4 seconds and re-checks before restarting `ngrok`, preventing brief network hiccups from causing sudden mid-session drops.
+* **Port-release wait loop (`agy-start`):** Polls until `:8791` and `:4040` actually close before starting the new process, avoiding `Address already in use` errors on restart.
+* **Exact PID-file tracking (`agy-start` & `agy-stop`):** Stops verified `mcp.pid` and `ngrok.pid` processes first and removes overly broad `.venv/bin/python.*server\.py` `pkill` matching.
+* **Safe native `ngrok` preference (`agy-start`):** Uses native Termux `ngrok` in `--native` mode only when a valid `authtoken:` config is present; otherwise stays on Ubuntu `proot` `ngrok`.
+* **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
+
+### Optional Add-on (Not Installed Automatically)
+* **`addons/agy-mesh/`:** Standalone, zero-dependency multi-account shared-memory and `git worktree` toolkit (`agy-ctl`, `prompts/`, `tests/`, `install.sh`, `uninstall.sh`, and a full beginner-friendly `README.md`).
+
+---
+
 ## v1.3.2 (2026-12-26) — Automatic IPv6 + IPv4 DNS Fallback for ngrok
 
 Fixes `lookup connect.ngrok-agent.com: i/o timeout` and `network is unreachable` errors inside Ubuntu `proot` on IPv6-only Wi-Fi, mobile hotspots, or networks that block IPv4 UDP DNS.

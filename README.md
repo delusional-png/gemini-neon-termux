@@ -15,6 +15,29 @@ Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home
 
 ---
 
+## How It Works (In Plain English)
+
+When you run `agy-start` in Termux, three lightweight pieces work together:
+
+```text
+Gemini / Claude / ChatGPT (Web or Mobile App)
+        │  HTTPS (OAuth 2.1 + your passphrase)
+        ▼
+Static ngrok Tunnel  (https://your-name.ngrok-free.dev/mcp)
+        │  Localhost port 8791
+        ▼
+agy-at-home MCP Server  (Ubuntu proot or --native Termux)
+        │  File & shell tools with safety/token guardrails
+        ▼
+Your Termux Workspace  (~/your-repos)
+```
+
+1. **MCP Server (`server.py`):** Runs locally on `127.0.0.1:8791` (either inside Ubuntu `proot` by default, or directly in Termux with `--native`). It exposes `list_files`, `read_file`, `edit_file`, `write_file`, `search`, and `run_command` to your AI client.
+2. **Static `ngrok` Tunnel:** Gives your local port `8791` one permanent HTTPS URL so you only pair your AI client **once**—never copy-pasting rotating URLs again.
+3. **Auto-Reconnect Watchdog + Session Preservation:** A tiny background loop checks your tunnel and server every 20 seconds. If a brief network blip hits, it waits and double-checks (2-strike debounce) before restarting `ngrok`, and keeps `server.py` alive so your active Gemini chat doesn't lose its session.
+
+---
+
 ## What You Can Do
 
 Once connected, your AI client (Gemini, Claude, ChatGPT, or any MCP agent) acts as a live coding and shell agent directly inside your Termux workspace—no PC required:
@@ -184,7 +207,40 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ---
 
+### Prevent Mid-Session Drops (Recommended for Long Chats)
+
+1. **Disable Android battery throttling on Termux:** Open **Android Settings → Apps → Termux → Battery** and set it to **Unrestricted** (and enable **Allow background activity** / **Allow auto-launch** on OnePlus/Xiaomi/Samsung devices). This stops Android Doze from killing `ngrok` heartbeats while your screen is off or you switch apps.
+2. **Optional — Use native Termux `ngrok` in `--native` mode:** By default, `ngrok` runs inside Ubuntu `proot`. If you use `agy-start --native` and want lower RAM usage (~30–40 MB saved) and fewer DNS timeouts, drop the Linux `arm64` `ngrok` binary into `~/.local/bin/ngrok` and run `~/.local/bin/ngrok config add-authtoken <YOUR_TOKEN>`. `agy-start` automatically detects a configured native `ngrok` and uses it—and safely falls back to Ubuntu `proot` if it isn't configured.
+
+---
+
+## Optional Add-on: Multi-Account Shared Memory (`addons/agy-mesh`)
+
+Want to use **multiple Gemini accounts** on the same project with shared context memory (`MEMORY.md`, `BOARD.md`, `HANDOFF.md`, `DECISIONS.md`), isolated `git worktree` folders, RAM-safe build locking, and secret checks—with **0 MB background RAM**?
+
+* **100% opt-in:** Not installed or enabled by `./install.sh` or `./update.sh`.
+* **How it works:** All connected Gemini accounts share your single `agy-start` MCP server and sync context in 1 tool call (`agy-ctl brief <repo>`) without overwriting each other's files or running two heavy builds at once.
+* **Install anytime (1 command):**
+  ```bash
+  cd ~/gemini-neon-termux/addons/agy-mesh && chmod +x install.sh && ./install.sh
+  ```
+* **Uninstall anytime:**
+  ```bash
+  cd ~/gemini-neon-termux/addons/agy-mesh && chmod +x uninstall.sh && ./uninstall.sh
+  ```
+* **Full step-by-step guide, prompts, & command reference:** See [`addons/agy-mesh/README.md`](addons/agy-mesh/README.md).
+
+---
+
 ## Updates
+
+### v1.3.3 (2026-12-31)
+* **Anti-drop watchdog debounce (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (4s apart) before restarting `ngrok`, preventing brief network blips from force-killing a live Gemini ↔ MCP connection.
+* **Clean port-release wait on restart (`agy-start`):** Waits for ports `8791` and `4040` to actually close before relaunching instead of a fixed `0.3s` sleep, preventing `Address already in use` errors on restart.
+* **Exact PID-file shutdown (`agy-start` / `agy-stop`):** Tracks `mcp.pid` and `ngrok.pid` with `/proc/<pid>/cmdline` verification instead of broad `.venv/bin/python.*server\.py` `pkill` scans.
+* **Safe native `ngrok` preference (`agy-start`):** In `--native` mode, uses a native Termux `ngrok` binary automatically if configured with a valid `authtoken:`, falling back cleanly to Ubuntu `proot` otherwise.
+* **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` so normal `grep`/git commands aren't falsely blocked, and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
+* **Optional multi-account add-on (`addons/agy-mesh/`):** Added `agy-ctl`, copy-paste prompts, audit tests, and standalone `install.sh` / `uninstall.sh` as an opt-in add-on (not auto-installed into Termux).
 
 ### v1.3.2 (2026-12-26)
 * **Automatic IPv6 + IPv4 DNS fallback (`agy-start`):** Ensures Ubuntu `proot`'s `/etc/resolv.conf` includes IPv6 DNS (`2606:4700:4700::1111`, `2001:4860:4860::8888`) alongside IPv4 DNS (`1.1.1.1`, `8.8.8.8`) before launching `ngrok`, preventing `lookup connect.ngrok-agent.com: i/o timeout` and `network is unreachable` errors on IPv6-only Wi-Fi or mobile hotspots.

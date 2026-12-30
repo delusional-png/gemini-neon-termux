@@ -3,6 +3,8 @@ set -euo pipefail
 
 CONFIG_FILE="$HOME/.config/gemini-neon-termux/config.env"
 WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+MCP_PID_FILE="$HOME/.config/gemini-neon-termux/mcp.pid"
+NGROK_PID_FILE="$HOME/.config/gemini-neon-termux/ngrok.pid"
 NATIVE_BASE="$HOME/.local/share/gemini-neon-termux"
 NATIVE_REPO="$NATIVE_BASE/agy-at-home"
 NATIVE_SERVER_DIR="$NATIVE_REPO/server"
@@ -194,17 +196,76 @@ ensure_proot_dns() {
   ' >/dev/null 2>&1 || true
 }
 
+stop_pid_file() {
+  local pidfile="$1"
+  local expected="$2"
+  [[ -f "$pidfile" ]] || return 0
+  local pid cmdline
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    if [[ -z "$expected" || "$cmdline" == *"$expected"* ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$pidfile"
+}
+
+find_native_ngrok() {
+  if command -v ngrok >/dev/null 2>&1; then
+    command -v ngrok
+    return 0
+  fi
+  if [[ -x "$HOME/.local/bin/ngrok" ]]; then
+    printf '%s' "$HOME/.local/bin/ngrok"
+    return 0
+  fi
+  return 1
+}
+
+native_ngrok_configured() {
+  local cfg
+  for cfg in \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/ngrok/ngrok.yml" \
+    "$HOME/.config/ngrok/ngrok.yml" \
+    "$HOME/.ngrok2/ngrok.yml"; do
+    if [[ -f "$cfg" ]] && grep -Eq '^[[:space:]]*authtoken:[[:space:]]*[^[:space:]#]+' "$cfg" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+wait_port_closed() {
+  local p="$1"
+  local tries="${2:-15}"
+  for _ in $(seq 1 "$tries"); do
+    port_open "$p" || return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 start_ngrok() {
+  stop_pid_file "$NGROK_PID_FILE" "ngrok"
   pkill -f "ngrok http" 2>/dev/null || true
-  sleep 0.3
-  if command -v proot-distro >/dev/null 2>&1 && proot-distro login ubuntu -- true >/dev/null 2>&1; then
+  wait_port_closed 4040 15 || true
+  local native_ngrok=""
+  native_ngrok="$(find_native_ngrok 2>/dev/null || true)"
+  if [[ "$RUNTIME_MODE" == "native" && -n "$native_ngrok" ]] && native_ngrok_configured; then
+    nohup "$native_ngrok" http --url="${NGROK_DOMAIN}" "${PORT}" --log=stdout --log-level=warn \
+      >"$NGROK_LOG" 2>&1 </dev/null &
+    echo $! > "$NGROK_PID_FILE"
+  elif command -v proot-distro >/dev/null 2>&1 && proot-distro login ubuntu -- true >/dev/null 2>&1; then
     ensure_proot_dns
     nohup proot-distro login ubuntu -- su - agy -c \
       "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
       >"$NGROK_LOG" 2>&1 </dev/null &
-  elif command -v ngrok >/dev/null 2>&1; then
-    nohup ngrok http --url="${NGROK_DOMAIN}" "${PORT}" --log=stdout --log-level=warn \
+    echo $! > "$NGROK_PID_FILE"
+  elif [[ -n "$native_ngrok" ]]; then
+    nohup "$native_ngrok" http --url="${NGROK_DOMAIN}" "${PORT}" --log=stdout --log-level=warn \
       >"$NGROK_LOG" 2>&1 </dev/null &
+    echo $! > "$NGROK_PID_FILE"
   else
     echo "Error: ngrok not found in Ubuntu proot or Termux PATH." >&2
     return 1
@@ -212,11 +273,12 @@ start_ngrok() {
 }
 
 start_mcp() {
+  stop_pid_file "$MCP_PID_FILE" "server.py"
   pkill -f "agy-at-home/server" 2>/dev/null || true
   pkill -f "uv run server.py" 2>/dev/null || true
-  pkill -f "\.venv/bin/python.*server\.py" 2>/dev/null || true
-  sleep 0.3
+  wait_port_closed "$PORT" 15 || true
   local handoff_val="${HANDOFF_MODE:-0}"
+  local mesh_val="${MESH_MODE:-0}"
   local allow_pkg="${NATIVE_ALLOW_PKG_INSTALL:-1}"
 
   if [[ "$RUNTIME_MODE" == "native" ]]; then
@@ -228,18 +290,21 @@ start_mcp() {
       PUBLIC_URL="${PUBLIC_URL}" \
       PORT="${PORT}" \
       HANDOFF_MODE="${handoff_val}" \
+      MESH_MODE="${mesh_val}" \
       NATIVE_ALLOW_PKG_INSTALL="${allow_pkg}" \
       STATE_DIR="${NATIVE_STATE_DIR}" \
       nohup "$NATIVE_SERVER_DIR/.venv/bin/python" "$NATIVE_SERVER_DIR/server.py" \
         >"$AGY_LOG" 2>&1 </dev/null &
+      echo $! > "$MCP_PID_FILE"
     )
   else
     local extra_env=""
     [[ -d "$HOME/.config/gh" ]] && extra_env+=" GH_CONFIG_DIR=\"${HOME}/.config/gh\""
     [[ -f "$HOME/.gitconfig" ]] && extra_env+=" GIT_CONFIG_GLOBAL=\"${HOME}/.gitconfig\""
-    local inner_cmd="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${handoff_val}\" NATIVE_ALLOW_PKG_INSTALL=\"${allow_pkg}\"${extra_env} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
+    local inner_cmd="export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/agy-at-home/server && WORKSPACE=\"${WORKSPACE_DIR}\" AGY_AT_HOME_HIDDEN=\"${HIDDEN_COLON}\" PUBLIC_URL=\"${PUBLIC_URL}\" PORT=\"${PORT}\" HANDOFF_MODE=\"${handoff_val}\" MESH_MODE=\"${mesh_val}\" NATIVE_ALLOW_PKG_INSTALL=\"${allow_pkg}\"${extra_env} exec \$([ -x .venv/bin/python ] && echo '.venv/bin/python server.py' || echo 'uv run server.py')"
     nohup proot-distro login ubuntu -- su - agy -c "$inner_cmd" \
       >"$AGY_LOG" 2>&1 </dev/null &
+    echo $! > "$MCP_PID_FILE"
   fi
 }
 
@@ -251,7 +316,10 @@ start_watchdog() {
     while true; do
       sleep 20
       if ! tunnel_live; then
-        start_ngrok || true
+        sleep 4
+        if ! tunnel_live; then
+          start_ngrok || true
+        fi
       fi
       if ! port_open "$PORT"; then
         sleep 3
@@ -336,6 +404,7 @@ if port_open "$PORT" && tunnel_live; then
   echo "  Workspace      : ${WORKSPACE_DIR}"
   echo "  Watchdog       : ON (auto-reconnects dropped tunnels)"
   [[ "${HANDOFF_MODE:-0}" == "1" ]] && echo "  Handoff Mode   : ON (HANDOFF.md)"
+  [[ "${MESH_MODE:-0}" == "1" ]] && echo "  Mesh Mode      : ON (agy-ctl)"
   echo "  Logs           : ~/ngrok.log & ~/agy_mcp.log"
 else
   echo "Error: Server or ngrok tunnel did not come online in time." >&2

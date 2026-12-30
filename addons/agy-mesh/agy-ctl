@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""
+agy-ctl: Lightweight multi-account shared-memory & worktree orchestrator
+for gemini-neon-termux (Termux x Gemini MCP).
+
+Zero external dependencies (Python 3 stdlib + git).
+Works seamlessly across both native Termux and Ubuntu proot modes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Iterator
+
+VERSION = "1.4.0"
+
+
+def resolve_mesh_home() -> Path:
+    """Resolve shared .agy-mesh directory consistently across native Termux and Ubuntu proot."""
+    env_home = os.environ.get("AGY_MESH_HOME", "").strip()
+    if env_home:
+        return Path(env_home).expanduser()
+    ws = os.environ.get("WORKSPACE", "").strip()
+    if ws and Path(ws).is_dir():
+        return Path(ws) / ".agy-mesh"
+    termux_home = Path("/data/data/com.termux/files/home")
+    if termux_home.is_dir() and os.access(termux_home, os.W_OK):
+        return termux_home / ".agy-mesh"
+    return Path.home() / ".agy-mesh"
+
+
+MESH_HOME = resolve_mesh_home()
+PROJECTS_DIR = MESH_HOME / "projects"
+WORKTREES_DIR = MESH_HOME / "worktrees"
+LOCKS_DIR = MESH_HOME / "locks"
+LOGS_DIR = MESH_HOME / "logs"
+BUILD_LOCK_FILE = LOCKS_DIR / "build.lock"
+BUILD_META_FILE = LOCKS_DIR / "build.lock.json"
+
+FORBIDDEN_FILENAMES = (
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".discord_bot_token",
+    ".discord_releases_webhook",
+    "id_rsa",
+    "id_ed25519",
+    "credentials.json",
+    "service-account.json",
+)
+FORBIDDEN_EXTS = (".jks", ".keystore", ".pem", ".key", ".p12", ".pfx")
+
+SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("GitHub Classic Token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")),
+    ("GitHub Fine-Grained Token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b")),
+    ("OpenAI/Anthropic Key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9\-_]{20,}\b")),
+    ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Private Key Block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("Discord Webhook", re.compile(r"https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]+")),
+    ("ngrok Auth Token", re.compile(r"\b2[a-zA-Z0-9]{25,}_[a-zA-Z0-9]{20,}\b")),
+]
+
+SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def ensure_dirs() -> None:
+    for d in (MESH_HOME, PROJECTS_DIR, WORKTREES_DIR, LOCKS_DIR, LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(MESH_HOME, 0o700)
+
+
+def validate_slug(name: str, label: str = "name") -> str:
+    if not SAFE_SLUG_RE.match(name):
+        raise SystemExit(f"error: invalid {label} '{name}' (use letters, numbers, ., _, - only)")
+    return name
+
+
+def run_git(repo: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        capture_output=True,
+    )
+    if check and proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip()
+        raise SystemExit(f"git error ({' '.join(args)}): {msg}")
+    return proc
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path, nonblocking: bool = False) -> Iterator[None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+", encoding="utf-8") as fh:
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
+        fcntl.flock(fh.fileno(), flags)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def project_dir(project: str) -> Path:
+    validate_slug(project, "project")
+    return PROJECTS_DIR / project
+
+
+def list_registered_projects() -> list[str]:
+    if not PROJECTS_DIR.exists():
+        return []
+    return sorted(p.name for p in PROJECTS_DIR.iterdir() if p.is_dir() and (p / "project.json").exists())
+
+
+def resolve_project(explicit: str | None) -> str:
+    if explicit:
+        return validate_slug(explicit, "project")
+    cwd = Path.cwd().resolve()
+    projects = list_registered_projects()
+    for proj in projects:
+        meta = load_meta(proj)
+        candidates = [Path(meta["repo"]).resolve()]
+        for winfo in meta.get("workers", {}).values():
+            candidates.append(Path(winfo["path"]).resolve())
+        for cand in candidates:
+            if cwd == cand or cand in cwd.parents:
+                return proj
+    if len(projects) == 1:
+        return projects[0]
+    if not projects:
+        raise SystemExit("error: no projects registered yet. Run: agy-ctl init <repo-path>")
+    raise SystemExit("error: specify a project slug (" + ", ".join(projects) + ") or run inside its repo/worktree")
+
+
+def load_meta(project: str) -> dict[str, Any]:
+    pdir = project_dir(project)
+    meta_path = pdir / "project.json"
+    if not meta_path.exists():
+        raise SystemExit(f"error: project '{project}' not initialized. Run: agy-ctl init <repo-path>")
+    return json.loads(meta_path.read_text(encoding="utf-8"))
+
+
+def save_meta(project: str, meta: dict[str, Any]) -> None:
+    atomic_write(project_dir(project) / "project.json", json.dumps(meta, indent=2) + "\n")
+
+
+def detect_default_branch(repo: Path) -> str:
+    proc = run_git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip().split("/", 1)[-1]
+    proc = run_git(repo, ["branch", "--show-current"], check=False)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return "main"
+
+
+def port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def git_dirty_summary(path: Path) -> tuple[str, int]:
+    if not path.exists():
+        return ("MISSING", -1)
+    br = run_git(path, ["branch", "--show-current"], check=False).stdout.strip() or "(detached)"
+    st = run_git(path, ["status", "--porcelain"], check=False).stdout.splitlines()
+    return (br, len(st))
+
+
+def read_tail_sections(path: Path, max_entries: int) -> list[str]:
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    parts = re.split(r"(?m)^(?=## )", text)
+    entries = [p.strip() for p in parts if p.strip().startswith("## ")]
+    return entries[-max_entries:]
+
+
+def render_board_md(project: str, tasks: list[dict[str, Any]]) -> str:
+    lines = [
+        f"# BOARD — {project}",
+        "",
+        "| ID | Status | Owner | Worktree | Title | Updated |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    if not tasks:
+        lines.append("| — | — | — | — | No tasks yet (`agy-ctl task-add`) | — |")
+    else:
+        for t in tasks:
+            lines.append(
+                f"| {t['id']} | {t['status']} | {t['owner']} | {t.get('worktree', 'main')} | "
+                f"{t['title'].replace('|', '/')} | {t.get('updated', '')} |"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def load_tasks(project: str) -> list[dict[str, Any]]:
+    path = project_dir(project) / "tasks.json"
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_tasks(project: str, tasks: list[dict[str, Any]]) -> None:
+    pdir = project_dir(project)
+    atomic_write(pdir / "tasks.json", json.dumps(tasks, indent=2) + "\n")
+    atomic_write(pdir / "BOARD.md", render_board_md(project, tasks))
+
+
+def scan_text_for_secrets(text: str, label: str) -> list[str]:
+    hits: list[str] = []
+    for name, pat in SECRET_PATTERNS:
+        if pat.search(text):
+            hits.append(f"{label}: potential {name}")
+    return hits
+
+
+def run_secret_guard(repo_path: Path) -> list[str]:
+    findings: list[str] = []
+    st = run_git(repo_path, ["status", "--porcelain"], check=False).stdout.splitlines()
+    for line in st:
+        if len(line) < 4:
+            continue
+        rel = line[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1]
+        base = os.path.basename(rel)
+        if base in FORBIDDEN_FILENAMES or base.startswith(".env."):
+            findings.append(f"forbidden file in working tree: {rel}")
+        if any(base.lower().endswith(ext) for ext in FORBIDDEN_EXTS):
+            findings.append(f"forbidden key/keystore file: {rel}")
+
+    for diff_args, tag in ((["diff", "--cached"], "staged diff"), (["diff"], "unstaged diff")):
+        diff_text = run_git(repo_path, diff_args, check=False).stdout
+        if diff_text:
+            findings.extend(scan_text_for_secrets(diff_text, tag))
+
+    untracked = run_git(repo_path, ["ls-files", "--others", "--exclude-standard"], check=False).stdout.splitlines()
+    for rel in untracked:
+        fpath = repo_path / rel
+        if not fpath.is_file():
+            continue
+        try:
+            if fpath.stat().st_size > 262_144:
+                continue
+            raw = fpath.read_bytes()
+            if b"\x00" in raw[:1024]:
+                continue
+            findings.extend(scan_text_for_secrets(raw.decode("utf-8", errors="ignore"), f"untracked:{rel}"))
+        except OSError:
+            continue
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+
+def cmd_init(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    repo = Path(args.repo).expanduser().resolve()
+    if not (repo / ".git").exists():
+        raise SystemExit(f"error: '{repo}' is not a git repository")
+
+    project = validate_slug(args.name or repo.name, "project")
+    pdir = project_dir(project)
+    pdir.mkdir(parents=True, exist_ok=True)
+    default_branch = args.branch or detect_default_branch(repo)
+
+    with file_lock(pdir / ".mesh.lock"):
+        meta = {
+            "project": project,
+            "repo": str(repo),
+            "default_branch": default_branch,
+            "created_at": utc_now(),
+            "workers": {},
+        }
+        if (pdir / "project.json").exists():
+            old = json.loads((pdir / "project.json").read_text(encoding="utf-8"))
+            meta["workers"] = old.get("workers", {})
+            meta["created_at"] = old.get("created_at", meta["created_at"])
+        save_meta(project, meta)
+
+        mem_file = pdir / "MEMORY.md"
+        if not mem_file.exists():
+            atomic_write(
+                mem_file,
+                f"# MEMORY — {project}\n\n"
+                f"- **Repo:** `{repo}`\n"
+                f"- **Default Branch:** `{default_branch}`\n"
+                f"- **Shared Root Ownership:** Only Commander / Account A edits lockfiles, CI workflows, and root build configs.\n"
+                f"- **Build Rule:** Always wrap heavy compiles with `agy-ctl build {project} -- <cmd>` (RAM-safe flock).\n",
+            )
+        if not (pdir / "tasks.json").exists():
+            save_tasks(project, [])
+        if not (pdir / "HANDOFF.md").exists():
+            atomic_write(pdir / "HANDOFF.md", f"# HANDOFF — {project}\n\n")
+        if not (pdir / "DECISIONS.md").exists():
+            atomic_write(pdir / "DECISIONS.md", f"# DECISIONS — {project}\n\n")
+
+    has_head = run_git(repo, ["rev-parse", "--verify", "HEAD"], check=False).returncode == 0
+    tag_note = "skipped (empty repo)"
+    if has_head:
+        tag_name = f"backup/pre-session-{dt.datetime.now().strftime('%Y%m%d')}"
+        exists = run_git(repo, ["tag", "-l", tag_name], check=False).stdout.strip()
+        if not exists:
+            run_git(repo, ["tag", tag_name], check=False)
+            tag_note = f"created tag `{tag_name}`"
+        else:
+            tag_note = f"tag `{tag_name}` already exists"
+
+    print(f"Initialized project '{project}'")
+    print(f"  Repo    : {repo} ({default_branch})")
+    print(f"  Hub     : {pdir}")
+    print(f"  Safety  : {tag_note}")
+    print(f"  Next    : agy-ctl brief {project}")
+
+
+def cmd_spawn(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    worker = validate_slug(args.worker, "worker")
+    pdir = project_dir(project)
+
+    with file_lock(pdir / ".mesh.lock"):
+        meta = load_meta(project)
+        repo = Path(meta["repo"])
+        base = args.base or meta["default_branch"]
+        branch = args.branch or f"wt/{worker}"
+        wt_path = WORKTREES_DIR / project / worker
+
+        if wt_path.exists():
+            raise SystemExit(f"error: worktree already exists at {wt_path}")
+        wt_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if run_git(repo, ["rev-parse", "--verify", "HEAD"], check=False).returncode == 0:
+            tag_name = f"backup/pre-session-{dt.datetime.now().strftime('%Y%m%d')}"
+            if not run_git(repo, ["tag", "-l", tag_name], check=False).stdout.strip():
+                run_git(repo, ["tag", tag_name], check=False)
+
+        branch_exists = run_git(repo, ["show-ref", "--verify", f"refs/heads/{branch}"], check=False).returncode == 0
+        if branch_exists:
+            run_git(repo, ["worktree", "add", str(wt_path), branch])
+        else:
+            run_git(repo, ["worktree", "add", "-b", branch, str(wt_path), base])
+
+        meta.setdefault("workers", {})[worker] = {
+            "path": str(wt_path),
+            "branch": branch,
+            "base": base,
+            "created_at": utc_now(),
+        }
+        save_meta(project, meta)
+
+        if args.task:
+            tasks = load_tasks(project)
+            tid = f"T{len(tasks) + 1}"
+            tasks.append({
+                "id": tid,
+                "status": "doing",
+                "owner": worker,
+                "worktree": worker,
+                "title": args.task,
+                "updated": utc_now(),
+            })
+            save_tasks(project, tasks)
+
+    print(f"Spawned worker '{worker}' for '{project}'")
+    print(f"  Path   : {wt_path}")
+    print(f"  Branch : {branch} (from {base})")
+    print("")
+    print("Copy-paste starter prompt for Worker Account:")
+    print(
+        f"@Agy At Home Run `agy-ctl brief {project}` first. You are Worker `{worker}`. "
+        f"ONLY read/edit inside `{wt_path}` (branch `{branch}`). Never touch `{repo}` or root lockfiles/CI. "
+        f"Wrap builds with `agy-ctl build {project} --worker {worker} -- <cmd>`. "
+        f"When done, run `agy-ctl guard {wt_path}` and log your summary with `agy-ctl handoff {project} --account {worker} ...`."
+    )
+
+
+def cmd_brief(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = resolve_project(args.project)
+    pdir = project_dir(project)
+    meta = load_meta(project)
+    repo = Path(meta["repo"])
+
+    out: list[str] = []
+    br, dirty = git_dirty_summary(repo)
+    out.append(f"=== AGY-MESH BRIEF: {project} ===")
+    out.append(f"Main Repo : {repo} | branch={br} | dirty={dirty}")
+
+    workers = meta.get("workers", {})
+    if workers:
+        out.append("Worktrees :")
+        for wname, winfo in workers.items():
+            wpath = Path(winfo["path"])
+            wbr, wdirty = git_dirty_summary(wpath)
+            out.append(f"  - {wname}: {wpath} | branch={wbr} | dirty={wdirty}")
+    else:
+        out.append("Worktrees : (none)")
+
+    lock_info = "FREE"
+    if BUILD_META_FILE.exists():
+        try:
+            with file_lock(BUILD_LOCK_FILE, nonblocking=True):
+                lock_info = "FREE"
+        except BlockingIOError:
+            try:
+                bm = json.loads(BUILD_META_FILE.read_text(encoding="utf-8"))
+                lock_info = f"LOCKED by pid={bm.get('pid')} worker={bm.get('worker')} cmd={bm.get('cmd')}"
+            except Exception:
+                lock_info = "LOCKED"
+    out.append(f"Build Lock: {lock_info}")
+
+    out.append("\n--- MEMORY ---")
+    mem = (pdir / "MEMORY.md").read_text(encoding="utf-8").strip() if (pdir / "MEMORY.md").exists() else ""
+    out.append("\n".join(mem.splitlines()[:25]))
+
+    out.append("\n--- BOARD ---")
+    board = (pdir / "BOARD.md").read_text(encoding="utf-8").strip() if (pdir / "BOARD.md").exists() else ""
+    out.append(board)
+
+    handoffs = read_tail_sections(pdir / "HANDOFF.md", args.handoffs)
+    out.append(f"\n--- RECENT HANDOFFS (last {len(handoffs)}) ---")
+    out.append("\n\n".join(handoffs) if handoffs else "(none)")
+
+    decisions = read_tail_sections(pdir / "DECISIONS.md", args.decisions)
+    out.append(f"\n--- RECENT DECISIONS (last {len(decisions)}) ---")
+    out.append("\n\n".join(decisions) if decisions else "(none)")
+
+    rendered = "\n".join(out)
+    if args.max_chars > 0 and len(rendered) > args.max_chars:
+        rendered = rendered[: args.max_chars - 64].rstrip() + "\n... [truncated; pass --max-chars 0 for full brief]"
+    print(rendered)
+
+
+def cmd_handoff(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    pdir = project_dir(project)
+
+    joined = f"{args.summary}\n{args.files or ''}\n{args.next or ''}"
+    hits = scan_text_for_secrets(joined, "handoff")
+    if hits:
+        raise SystemExit("blocked: secret pattern detected in handoff text:\n  - " + "\n  - ".join(hits))
+
+    with file_lock(pdir / ".mesh.lock"):
+        _ = load_meta(project)
+        entry = [
+            f"## [{utc_now()}] Account `{args.account}` | Task `{args.task}` | Status `{args.status}`",
+            f"- **Summary:** {args.summary}",
+        ]
+        if args.files:
+            entry.append(f"- **Files:** {args.files}")
+        if args.next:
+            entry.append(f"- **Next:** {args.next}")
+        block = "\n".join(entry) + "\n\n"
+
+        hfile = pdir / "HANDOFF.md"
+        existing = hfile.read_text(encoding="utf-8") if hfile.exists() else f"# HANDOFF — {project}\n\n"
+        atomic_write(hfile, existing + block)
+
+        if args.sync_home:
+            home_base = MESH_HOME.parent
+            atomic_write(home_base / "HANDOFF.md", f"# HANDOFF ({project})\n\n{block}")
+
+    print(f"Logged handoff for '{project}' (account={args.account}, task={args.task}, status={args.status})")
+
+
+def cmd_decide(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    pdir = project_dir(project)
+
+    with file_lock(pdir / ".mesh.lock"):
+        _ = load_meta(project)
+        dfile = pdir / "DECISIONS.md"
+        existing = dfile.read_text(encoding="utf-8") if dfile.exists() else f"# DECISIONS — {project}\n\n"
+        block = (
+            f"## [{utc_now()}] {args.title} (by `{args.account}`)\n"
+            f"- **Why:** {args.why}\n\n"
+        )
+        atomic_write(dfile, existing + block)
+
+    print(f"Recorded decision for '{project}': {args.title}")
+
+
+def cmd_remember(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    pdir = project_dir(project)
+
+    hits = scan_text_for_secrets(args.note, "memory")
+    if hits:
+        raise SystemExit("blocked: secret pattern detected in memory note:\n  - " + "\n  - ".join(hits))
+
+    with file_lock(pdir / ".mesh.lock"):
+        _ = load_meta(project)
+        mfile = pdir / "MEMORY.md"
+        existing = mfile.read_text(encoding="utf-8") if mfile.exists() else f"# MEMORY — {project}\n\n"
+        if not existing.endswith("\n"):
+            existing += "\n"
+        atomic_write(mfile, existing + f"- {args.note}\n")
+
+    print(f"Added memory note to '{project}'")
+
+
+def cmd_task_add(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    pdir = project_dir(project)
+    with file_lock(pdir / ".mesh.lock"):
+        _ = load_meta(project)
+        tasks = load_tasks(project)
+        tid = args.id or f"T{len(tasks) + 1}"
+        if any(t["id"] == tid for t in tasks):
+            raise SystemExit(f"error: task '{tid}' already exists")
+        tasks.append({
+            "id": tid,
+            "status": args.status,
+            "owner": args.owner,
+            "worktree": args.worktree,
+            "title": args.title,
+            "updated": utc_now(),
+        })
+        save_tasks(project, tasks)
+    print(f"Added task {tid} to '{project}' (owner={args.owner}, status={args.status})")
+
+
+def cmd_task_set(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    pdir = project_dir(project)
+    with file_lock(pdir / ".mesh.lock"):
+        _ = load_meta(project)
+        tasks = load_tasks(project)
+        found = None
+        for t in tasks:
+            if t["id"] == args.id:
+                found = t
+                break
+        if not found:
+            raise SystemExit(f"error: task '{args.id}' not found")
+        if args.status:
+            found["status"] = args.status
+        if args.owner:
+            found["owner"] = args.owner
+        if args.worktree:
+            found["worktree"] = args.worktree
+        found["updated"] = utc_now()
+        save_tasks(project, tasks)
+    print(f"Updated task {args.id} in '{project}' -> status={found['status']} owner={found['owner']}")
+
+
+def cmd_build(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    meta = load_meta(project)
+    if args.worker:
+        winfo = meta.get("workers", {}).get(args.worker)
+        if not winfo:
+            raise SystemExit(f"error: unknown worker '{args.worker}' for project '{project}'")
+        cwd = Path(winfo["path"])
+        label = f"{project}/{args.worker}"
+    else:
+        cwd = Path(meta["repo"])
+        label = f"{project}/main"
+
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise SystemExit("error: provide a build command after `--`")
+
+    try:
+        with file_lock(BUILD_LOCK_FILE, nonblocking=args.nowait):
+            meta_payload = {
+                "pid": os.getpid(),
+                "project": project,
+                "worker": args.worker or "main",
+                "cmd": " ".join(shlex.quote(c) for c in cmd),
+                "started_at": utc_now(),
+            }
+            atomic_write(BUILD_META_FILE, json.dumps(meta_payload, indent=2) + "\n")
+            print(f"[agy-build] acquired RAM lock for {label}: {meta_payload['cmd']}")
+            try:
+                proc = subprocess.run(cmd, cwd=str(cwd))
+                rc = proc.returncode
+            finally:
+                with contextlib.suppress(OSError):
+                    BUILD_META_FILE.unlink()
+            if rc != 0:
+                raise SystemExit(rc)
+    except BlockingIOError:
+        holder = BUILD_META_FILE.read_text(encoding="utf-8").strip() if BUILD_META_FILE.exists() else "unknown"
+        raise SystemExit(f"[agy-build] BUSY: another build holds the RAM lock.\n{holder}")
+
+
+def cmd_guard(args: argparse.Namespace) -> None:
+    path = Path(args.path).expanduser().resolve()
+    if not (path / ".git").exists():
+        raise SystemExit(f"error: '{path}' is not a git repo or worktree")
+    findings = run_secret_guard(path)
+    if findings:
+        print(f"GUARD FAILED ({len(findings)} issue(s)) in {path}:")
+        for f in findings:
+            print(f"  - {f}")
+        raise SystemExit(2)
+    print(f"GUARD OK: no secrets or forbidden files detected in {path}")
+
+
+def cmd_merge(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    worker = validate_slug(args.worker, "worker")
+    pdir = project_dir(project)
+
+    with file_lock(pdir / ".mesh.lock"):
+        meta = load_meta(project)
+        winfo = meta.get("workers", {}).get(worker)
+        if not winfo:
+            raise SystemExit(f"error: unknown worker '{worker}' for project '{project}'")
+        repo = Path(meta["repo"])
+        wt_path = Path(winfo["path"])
+        wbranch = winfo["branch"]
+        target = args.target or meta["default_branch"]
+
+        if wt_path.exists():
+            findings = run_secret_guard(wt_path)
+            if findings:
+                raise SystemExit("merge blocked by secret guard:\n  - " + "\n  - ".join(findings))
+            _, wdirty = git_dirty_summary(wt_path)
+            if wdirty > 0:
+                raise SystemExit(f"merge blocked: worker '{worker}' has {wdirty} uncommitted change(s) in {wt_path}")
+
+        _, mdirty = git_dirty_summary(repo)
+        if mdirty > 0:
+            raise SystemExit(f"merge blocked: main repo '{repo}' has {mdirty} uncommitted change(s)")
+
+        run_git(repo, ["checkout", target])
+        run_git(repo, ["merge", "--no-ff", wbranch, "-m", f"merge({worker}): integrate {wbranch} into {target}"])
+
+        if not args.keep:
+            if wt_path.exists():
+                run_git(repo, ["worktree", "remove", str(wt_path)])
+            run_git(repo, ["branch", "-d", wbranch], check=False)
+            meta["workers"].pop(worker, None)
+            save_meta(project, meta)
+
+        hfile = pdir / "HANDOFF.md"
+        existing = hfile.read_text(encoding="utf-8") if hfile.exists() else f"# HANDOFF — {project}\n\n"
+        block = (
+            f"## [{utc_now()}] Account `commander` | Task `merge:{worker}` | Status `done`\n"
+            f"- **Summary:** Merged `{wbranch}` into `{target}` (--no-ff)"
+            f"{' and cleaned up worktree' if not args.keep else ' (kept worktree)'}.\n\n"
+        )
+        atomic_write(hfile, existing + block)
+
+    print(f"Merged '{wbranch}' into '{target}' cleanly.")
+
+
+def cmd_clean(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    worker = validate_slug(args.worker, "worker")
+    pdir = project_dir(project)
+
+    with file_lock(pdir / ".mesh.lock"):
+        meta = load_meta(project)
+        winfo = meta.get("workers", {}).get(worker)
+        if not winfo:
+            raise SystemExit(f"error: unknown worker '{worker}' for project '{project}'")
+        repo = Path(meta["repo"])
+        wt_path = Path(winfo["path"])
+        wbranch = winfo["branch"]
+
+        if wt_path.exists():
+            rm_args = ["worktree", "remove"]
+            if args.force:
+                rm_args.append("--force")
+            rm_args.append(str(wt_path))
+            run_git(repo, rm_args)
+        run_git(repo, ["worktree", "prune"], check=False)
+        if args.delete_branch:
+            flag = "-D" if args.force else "-d"
+            run_git(repo, ["branch", flag, wbranch], check=False)
+        meta["workers"].pop(worker, None)
+        save_meta(project, meta)
+
+    print(f"Removed worker '{worker}' from '{project}'.")
+
+
+def cmd_dispatch(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    project = validate_slug(args.project, "project")
+    worker = validate_slug(args.worker, "worker")
+    meta = load_meta(project)
+    winfo = meta.get("workers", {}).get(worker)
+    if not winfo:
+        raise SystemExit(f"error: worker '{worker}' does not exist. Run: agy-ctl spawn {project} {worker}")
+    wt_path = Path(winfo["path"])
+
+    agent_bin = shutil.which(args.agent)
+    if not agent_bin:
+        raise SystemExit(f"error: agent CLI '{args.agent}' not found in PATH")
+
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_path = LOGS_DIR / f"{project}_{worker}_{ts}.log"
+
+    cmd = [agent_bin, "run", args.prompt] if args.agent == "opencode" else [agent_bin, args.prompt]
+
+    with open(log_path, "w", encoding="utf-8") as log_fh:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wt_path),
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    print(f"Dispatched '{args.agent}' worker '{worker}' (pid={proc.pid})")
+    print(f"  Worktree : {wt_path}")
+    print(f"  Log      : {log_path}")
+    print(f"  Check    : tail -n 40 {log_path}")
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    ensure_dirs()
+    mcp_port = int(os.environ.get("AGY_MCP_PORT", "8791"))
+    mcp_up = "ONLINE" if port_open(mcp_port) else "OFFLINE"
+    ngrok_up = "ONLINE" if port_open(4040) else "OFFLINE"
+
+    lock_state = "FREE"
+    if BUILD_META_FILE.exists():
+        try:
+            with file_lock(BUILD_LOCK_FILE, nonblocking=True):
+                lock_state = "FREE"
+        except BlockingIOError:
+            try:
+                bm = json.loads(BUILD_META_FILE.read_text(encoding="utf-8"))
+                lock_state = f"LOCKED ({bm.get('project')}/{bm.get('worker')} pid={bm.get('pid')})"
+            except Exception:
+                lock_state = "LOCKED"
+
+    projects = list_registered_projects()
+    if args.project:
+        projects = [p for p in projects if p == args.project]
+
+    if args.compact:
+        if not projects:
+            return
+        wt_total = sum(len(load_meta(p).get("workers", {})) for p in projects)
+        print(f"Mesh Hub                : {len(projects)} project(s), {wt_total} active worktree(s) ({MESH_HOME})")
+        print(f"RAM Build Lock          : {lock_state}")
+        return
+
+    print(f"agy-mesh v{VERSION} (hub: {MESH_HOME})")
+    print(f"  MCP Server (:{mcp_port}) : {mcp_up}")
+    print(f"  ngrok Tunnel (:4040) : {ngrok_up}")
+    print(f"  RAM Build Lock       : {lock_state}")
+
+    if not projects:
+        print("  Projects             : (none — run `agy-ctl init <repo-path>`)")
+        return
+
+    print("  Projects:")
+    for proj in projects:
+        meta = load_meta(proj)
+        br, dirty = git_dirty_summary(Path(meta["repo"]))
+        wcount = len(meta.get("workers", {}))
+        print(f"    - {proj}: {meta['repo']} [{br}, dirty={dirty}, worktrees={wcount}]")
+        for wname, winfo in meta.get("workers", {}).items():
+            wbr, wdirty = git_dirty_summary(Path(winfo["path"]))
+            print(f"        * {wname}: {winfo['path']} [{wbr}, dirty={wdirty}]")
+
+
+def cmd_doctor(_args: argparse.Namespace) -> None:
+    ensure_dirs()
+    issues = 0
+    print(f"=== agy-mesh doctor (v{VERSION}) ===")
+    for tool in ("git", "python3", "flock"):
+        loc = shutil.which(tool)
+        print(f"  [{'OK' if loc else 'FAIL'}] {tool}: {loc or 'MISSING'}")
+        if not loc:
+            issues += 1
+    for opt in ("agy-start", "agy-status", "agy-stop", "opencode", "gh"):
+        loc = shutil.which(opt)
+        print(f"  [{'OK' if loc else 'INFO'}] {opt}: {loc or 'not installed'}")
+
+    mcp_port = int(os.environ.get("AGY_MCP_PORT", "8791"))
+    print(f"  [{'OK' if port_open(mcp_port) else 'WARN'}] MCP port {mcp_port}")
+    print(f"  [{'OK' if port_open(4040) else 'WARN'}] ngrok API port 4040")
+
+    mode = oct(MESH_HOME.stat().st_mode & 0o777)
+    print(f"  [OK] MESH_HOME={MESH_HOME} (mode {mode})")
+
+    if BUILD_META_FILE.exists():
+        try:
+            with file_lock(BUILD_LOCK_FILE, nonblocking=True):
+                BUILD_META_FILE.unlink()
+                print("  [FIXED] Cleaned stale build.lock.json")
+        except BlockingIOError:
+            print("  [INFO] Build lock currently active")
+
+    for proj in list_registered_projects():
+        meta = load_meta(proj)
+        for wname, winfo in meta.get("workers", {}).items():
+            if not Path(winfo["path"]).exists():
+                print(f"  [WARN] Missing worktree dir for {proj}/{wname}: {winfo['path']}")
+                issues += 1
+
+    print(f"Doctor finished with {issues} critical issue(s).")
+    if issues:
+        raise SystemExit(1)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="agy-ctl", description="Termux x Gemini MCP multi-account mesh CLI")
+    p.add_argument("--version", action="version", version=f"agy-ctl {VERSION}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp = sub.add_parser("init", help="Register a git repo with shared memory hub")
+    sp.add_argument("repo", help="Path to git repository")
+    sp.add_argument("--name", help="Custom project slug (defaults to folder name)")
+    sp.add_argument("--branch", help="Default branch override")
+    sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser("spawn", help="Create an isolated git worktree for a worker account")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("worker", help="Worker name (e.g. acc2, feat-ui, review)")
+    sp.add_argument("--branch", help="Branch name (default: wt/<worker>)")
+    sp.add_argument("--base", help="Base branch (default: project default branch)")
+    sp.add_argument("--task", help="Optional task title to add to BOARD.md")
+    sp.set_defaults(func=cmd_spawn)
+
+    sp = sub.add_parser("brief", help="1-call token-efficient context digest for any account")
+    sp.add_argument("project", nargs="?", help="Project slug (auto-detected from cwd if omitted)")
+    sp.add_argument("--handoffs", type=int, default=3, help="Number of recent handoffs (default: 3)")
+    sp.add_argument("--decisions", type=int, default=5, help="Number of recent decisions (default: 5)")
+    sp.add_argument("--max-chars", type=int, default=4000, help="Max output chars (default: 4000, 0=unlimited)")
+    sp.set_defaults(func=cmd_brief)
+
+    sp = sub.add_parser("handoff", help="Atomically append a handoff entry to shared HANDOFF.md")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--account", required=True, help="Account or worker label (e.g. A, B, acc2)")
+    sp.add_argument("--task", required=True, help="Task ID or short label")
+    sp.add_argument("--summary", required=True, help="Concise summary of what was done")
+    sp.add_argument("--files", help="Comma-separated list of changed files")
+    sp.add_argument("--next", help="Exact next step for the next account")
+    sp.add_argument("--status", default="done", choices=["done", "wip", "blocked", "review"])
+    sp.add_argument("--sync-home", action="store_true", help="Also mirror latest entry to workspace HANDOFF.md")
+    sp.set_defaults(func=cmd_handoff)
+
+    sp = sub.add_parser("decide", help="Append an architecture/technical decision to DECISIONS.md")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--account", required=True, help="Account label")
+    sp.add_argument("--title", required=True, help="Short decision title")
+    sp.add_argument("--why", required=True, help="Reason/trade-off behind this decision")
+    sp.set_defaults(func=cmd_decide)
+
+    sp = sub.add_parser("remember", help="Pin a permanent project fact to MEMORY.md")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--note", required=True, help="Fact to pin")
+    sp.set_defaults(func=cmd_remember)
+
+    sp = sub.add_parser("task-add", help="Add a task to shared BOARD.md")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--id", help="Task ID (auto-assigned if omitted)")
+    sp.add_argument("--owner", required=True, help="Owner account/worker")
+    sp.add_argument("--title", required=True, help="Task title")
+    sp.add_argument("--worktree", default="main", help="Assigned worktree (default: main)")
+    sp.add_argument("--status", default="todo", choices=["todo", "doing", "review", "done", "blocked"])
+    sp.set_defaults(func=cmd_task_add)
+
+    sp = sub.add_parser("task-set", help="Update a task on shared BOARD.md")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--id", required=True, help="Task ID")
+    sp.add_argument("--status", choices=["todo", "doing", "review", "done", "blocked"])
+    sp.add_argument("--owner", help="New owner")
+    sp.add_argument("--worktree", help="New worktree")
+    sp.set_defaults(func=cmd_task_set)
+
+    sp = sub.add_parser("build", help="Run a build command behind the RAM-safe global flock")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("--worker", help="Run inside a worker worktree instead of main repo")
+    sp.add_argument("--nowait", action="store_true", help="Fail immediately if another build holds the lock")
+    sp.add_argument("cmd", nargs="*", help="Command to execute (prefix with --)")
+    sp.set_defaults(func=cmd_build)
+
+    sp = sub.add_parser("guard", help="Scan a repo/worktree for secrets or forbidden files")
+    sp.add_argument("path", help="Repo or worktree path")
+    sp.set_defaults(func=cmd_guard)
+
+    sp = sub.add_parser("merge", help="Guard, merge (--no-ff), and clean up a worker worktree")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("worker", help="Worker name")
+    sp.add_argument("--target", help="Target branch (default: project default branch)")
+    sp.add_argument("--keep", action="store_true", help="Keep worktree and branch after merge")
+    sp.set_defaults(func=cmd_merge)
+
+    sp = sub.add_parser("clean", help="Remove a worker worktree without merging")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("worker", help="Worker name")
+    sp.add_argument("--delete-branch", action="store_true", help="Also delete the worker branch")
+    sp.add_argument("--force", action="store_true", help="Force removal even if dirty/unmerged")
+    sp.set_defaults(func=cmd_clean)
+
+    sp = sub.add_parser("dispatch", help="1-account mode: launch a background CLI worker (e.g. opencode)")
+    sp.add_argument("project", help="Project slug")
+    sp.add_argument("worker", help="Existing worker name")
+    sp.add_argument("--prompt", required=True, help="Task prompt for the CLI worker")
+    sp.add_argument("--agent", default="opencode", help="CLI agent binary (default: opencode)")
+    sp.set_defaults(func=cmd_dispatch)
+
+    sp = sub.add_parser("status", help="Show MCP/ngrok health, RAM build lock, and all projects/worktrees")
+    sp.add_argument("project", nargs="?", help="Optional single project filter")
+    sp.add_argument("--compact", action="store_true", help="2-line output for agy-status integration")
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("doctor", help="Audit environment, locks, permissions, and worktrees")
+    sp.set_defaults(func=cmd_doctor)
+
+    return p
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

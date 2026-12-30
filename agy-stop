@@ -2,7 +2,24 @@
 set -euo pipefail
 
 WATCHDOG_PID_FILE="$HOME/.config/gemini-neon-termux/watchdog.pid"
+MCP_PID_FILE="$HOME/.config/gemini-neon-termux/mcp.pid"
+NGROK_PID_FILE="$HOME/.config/gemini-neon-termux/ngrok.pid"
 NATIVE_STATE_DIR="$HOME/.local/state/agy-at-home"
+
+stop_pid_file() {
+  local pidfile="$1"
+  local expected="$2"
+  [[ -f "$pidfile" ]] || return 0
+  local pid cmdline
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    if [[ -z "$expected" || "$cmdline" == *"$expected"* ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$pidfile"
+}
 
 if [[ -f "$WATCHDOG_PID_FILE" ]]; then
   WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
@@ -10,10 +27,12 @@ if [[ -f "$WATCHDOG_PID_FILE" ]]; then
   rm -f "$WATCHDOG_PID_FILE"
 fi
 
+stop_pid_file "$NGROK_PID_FILE" "ngrok"
+stop_pid_file "$MCP_PID_FILE" "server.py"
+
 pkill -f "ngrok http" 2>/dev/null || true
 pkill -f "agy-at-home/server" 2>/dev/null || true
 pkill -f "uv run server.py" 2>/dev/null || true
-pkill -f "\.venv/bin/python.*server\.py" 2>/dev/null || true
 
 if command -v termux-wake-unlock >/dev/null 2>&1; then
   termux-wake-unlock 2>/dev/null || true
