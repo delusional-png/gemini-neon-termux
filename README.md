@@ -45,7 +45,7 @@ Mobile networks, Android Doze, and reverse proxies normally cause frequent MCP d
 * **`uvicorn` Keep-Alive (`timeout_keep_alive=75`):** Raises keep-alive from `uvicorn`'s 5-second default to 75 seconds to stop idle TCP resets behind `ngrok`.
 * **No Idle Session Expiry (`session_idle_timeout=None`):** Prevents the MCP SDK from evicting stateful sessions during long pauses.
 * **Stale-Session Resurrection (`apply_patches.py`):** If `server.py` restarts while Gemini still caches an old `mcp-session-id`, patched `_handle_stateful_request` transparently serves authenticated `POST /mcp` calls via stateless fallback (`200 OK` with the same session header) instead of returning `404` and triggering Gemini's `404 -> 401` disconnect spiral.
-* **Debounced Auto-Reconnect Watchdog + Wake-Lock (`agy-start`):** Holds `termux-wake-lock` while active and probes every 20 seconds. It requires **2 consecutive failures** (`4s` apart for `ngrok`'s `/api/tunnels`, `3s` apart for port `8791`) before restarting a component—and if only `ngrok` drops, `server.py` stays untouched so active chats keep running seamlessly.
+* **Debounced Adaptive Watchdog + Wake-Lock (`agy-start`):** Holds `termux-wake-lock` while active and probes every 20 seconds when online. It requires **2 consecutive failures** (`6s` apart for `ngrok`'s `/api/tunnels` so `ngrok`'s own reconnect loop can self-heal, `3s` apart for port `8791`) before restarting a component, backs off (`20s -> 40s -> 60s -> 120s`) while offline to save battery (resetting to `20s` immediately once back online), and keeps `server.py` untouched if only `ngrok` drops.
 
 ### Repository Map (What Each File Does)
 
@@ -268,9 +268,11 @@ Want to use **multiple Gemini accounts** on the same project with shared context
 ## Updates
 
 ### v1.3.3 (2026-12-31)
-* **Anti-drop watchdog debounce (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (4s apart) before restarting `ngrok`, preventing brief network blips from force-killing a live Gemini ↔ MCP connection.
-* **Clean port-release wait on restart (`agy-start`):** Waits for ports `8791` and `4040` to actually close before relaunching instead of a fixed `0.3s` sleep, preventing `Address already in use` errors on restart.
-* **Exact PID-file shutdown (`agy-start` / `agy-stop`):** Tracks `mcp.pid` and `ngrok.pid` with `/proc/<pid>/cmdline` verification instead of broad `.venv/bin/python.*server\.py` `pkill` scans.
+* **Smart adaptive watchdog (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (`6s` apart) before restarting `ngrok`, and backs off polling (`20s -> 40s -> 60s -> 120s`) while offline before resetting to `20s` once online.
+* **Single-boot `proot` `ngrok` launch (`agy-start`):** Collapses 3 separate `proot-distro login ubuntu` calls into a 0ms rootfs check + 1 combined DNS-seed & `exec su - agy` boot (~2–3s faster tunnel recovery).
+* **Zero-duplicate native bootstrap & instant status (`agy-start` / `agy-status`):** Memoizes `ensure_native_runtime`, verifies watchdog PIDs via `/proc/<pid>/cmdline`, and reads `proot` auth state directly from the rootfs without spawning Ubuntu.
+* **Clean port-release wait & exact PID-file shutdown (`agy-start` / `agy-stop`):** Waits for `:8791` and `:4040` to close before relaunching on restart and tracks verified `mcp.pid`/`ngrok.pid` instead of broad `.venv/bin/python.*server\.py` `pkill` scans.
+* **Faster updates (`update.sh`):** Skips redundant native `pip install` network round-trips when `mcp` and `uvicorn` are already installed (pass `--upgrade-deps` to force upgrades).
 * **Safe `ngrok` config check (`agy-start`):** Keeps `ngrok` in Ubuntu `proot` on unrooted Android (where standard Linux Go binaries hit `SIGSYS` on `faccessat2`), and only uses an external native `ngrok` binary if it is explicitly configured with a valid `authtoken:`.
 * **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` so normal `grep`/git commands aren't falsely blocked, and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
 * **Optional multi-account add-on (`addons/agy-mesh/`):** Added `agy-ctl`, copy-paste prompts, audit tests, and standalone `install.sh` / `uninstall.sh` as an opt-in add-on (not auto-installed into Termux).

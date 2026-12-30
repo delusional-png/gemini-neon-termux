@@ -1,18 +1,25 @@
 # Release Notes
 
-## v1.3.3 (2026-12-31) — Connection Stability Fixes & Optional `agy-mesh` Add-on
+## v1.3.3 (2026-12-31) — Smarter Watchdog, Faster Starts & Optional `agy-mesh` Add-on
 
-Improves connection stability during long sessions and restarts without changing your existing Termux workflow, and bundles the multi-account `agy-mesh` toolkit as an opt-in add-on under `addons/agy-mesh/`.
+Improves connection stability, startup speed, and battery efficiency during long sessions and restarts without changing your existing Termux workflow, and bundles the multi-account `agy-mesh` toolkit as an opt-in add-on under `addons/agy-mesh/`.
 
-### Core Stability & Performance Fixes
-* **Watchdog `tunnel_live` 2-strike debounce (`agy-start`):** Waits 4 seconds and re-checks before restarting `ngrok`, preventing brief network hiccups from causing sudden mid-session drops.
-* **Port-release wait loop (`agy-start`):** Polls until `:8791` and `:4040` actually close before starting the new process, avoiding `Address already in use` errors on restart.
-* **Exact PID-file tracking (`agy-start` & `agy-stop`):** Stops verified `mcp.pid` and `ngrok.pid` processes first and removes overly broad `.venv/bin/python.*server\.py` `pkill` matching.
-* **Safe `ngrok` config check (`agy-start`):** Keeps `ngrok` in Ubuntu `proot` on unrooted Android (where standard Linux Go binaries hit `SIGSYS` on `faccessat2`), and only uses an external native `ngrok` binary if it is explicitly configured with a valid `authtoken:`.
+### Core Stability & Efficiency Fixes
+* **Smart adaptive watchdog (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (`6s` apart, giving `ngrok`'s internal reconnect loop time to self-heal) before restarting `ngrok`, and backs off polling (`20s -> 40s -> 60s -> 120s`) while offline before resetting to `20s` immediately once online—preventing sudden drops and saving battery.
+* **Single-boot `proot` `ngrok` launch (`agy-start`):** Replaces 3 separate `proot-distro login ubuntu` calls per launch/reconnect with a 0ms rootfs check and one combined DNS-seed + `exec su - agy` boot, cutting reconnect latency by ~2–3s.
+* **Zero-duplicate native bootstrap & instant status (`agy-start` & `agy-status`):** Memoizes `ensure_native_runtime` so `--native` startups don't import/patch twice, verifies watchdog PIDs via `/proc/<pid>/cmdline`, and reads `proot` auth state directly from the rootfs without spawning Ubuntu.
+* **Clean port-release wait & exact PID tracking (`agy-start` & `agy-stop`):** Polls until `:8791` and `:4040` close before relaunching on restart, tracks verified `mcp.pid`/`ngrok.pid`, and removes overly broad `.venv/bin/python.*server\.py` `pkill` matching.
+* **Faster updates (`update.sh`):** Skips redundant native `pip install` network round-trips when `mcp` and `uvicorn` are already installed (pass `./update.sh --upgrade-deps` to force dependency upgrades).
+* **Safe `ngrok` config check (`agy-start`):** Keeps `ngrok` in Ubuntu `proot` on unrooted Android (where standard Linux Go binaries hit `SIGSYS` on `faccessat2`), and only uses an external native `ngrok` binary if explicitly configured with a valid `authtoken:`.
 * **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
 
 ### Optional Add-on (Not Installed Automatically)
 * **`addons/agy-mesh/`:** Standalone, zero-dependency multi-account shared-memory and `git worktree` toolkit (`agy-ctl`, `prompts/`, `tests/`, `install.sh`, `uninstall.sh`, and a full beginner-friendly `README.md`).
+
+### Upgrade
+```bash
+cd ~/gemini-neon-termux && ./update.sh
+```
 
 ---
 

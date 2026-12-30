@@ -7,6 +7,27 @@ SHARE_DIR="$HOME/.local/share/gemini-neon-termux"
 NATIVE_REPO="$SHARE_DIR/agy-at-home"
 NATIVE_SERVER_DIR="$NATIVE_REPO/server"
 
+UPGRADE_DEPS=0
+for arg in "$@"; do
+  case "$arg" in
+    --upgrade-deps) UPGRADE_DEPS=1 ;;
+    -h|--help)
+      echo "Usage: ./update.sh [--upgrade-deps]"
+      echo "  --upgrade-deps  Also upgrade Python dependencies (mcp/uvicorn) inside native venv"
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown option '$arg'. Use --help for usage." >&2
+      exit 1
+      ;;
+  esac
+done
+
+has_ubuntu_proot() {
+  local base="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+  command -v proot-distro >/dev/null 2>&1 && { [[ -d "$base/containers/ubuntu" || -d "$base/installed-rootfs/ubuntu" ]]; }
+}
+
 if [[ ! -d "/data/data/com.termux" ]]; then
   echo "Error: Run this updater inside Termux on Android." >&2
   exit 1
@@ -51,32 +72,38 @@ fi
 chmod 600 "$CONFIG_FILE"
 
 echo "==> 3/5 Updating upstream agy-at-home & cleaning caches..."
-proot-distro login ubuntu -- bash -euo pipefail -c "
-  su - agy -c '
-    set -euo pipefail
-    export PATH=\"\$HOME/.local/bin:\$PATH\"
-    cd \"\$HOME/agy-at-home\"
-    git checkout -- server/server.py 2>/dev/null || true
-    git pull --ff-only
-    cd server
-    uv sync --quiet
-    rm -rf \"\$HOME/.cache/uv\" 2>/dev/null || true
-  '
-  apt-get clean >/dev/null 2>&1 || true
-  rm -rf /var/lib/apt/lists/*
-"
+if has_ubuntu_proot; then
+  proot-distro login ubuntu -- bash -euo pipefail -c "
+    su - agy -c '
+      set -euo pipefail
+      export PATH=\"\$HOME/.local/bin:\$PATH\"
+      cd \"\$HOME/agy-at-home\"
+      git checkout -- server/server.py 2>/dev/null || true
+      git pull --ff-only
+      cd server
+      uv sync --quiet
+      rm -rf \"\$HOME/.cache/uv\" 2>/dev/null || true
+    '
+    apt-get clean >/dev/null 2>&1 || true
+    rm -rf /var/lib/apt/lists/*
+  "
+fi
 
 if [[ -d "$NATIVE_REPO/.git" ]]; then
   echo "    Updating native Termux agy-at-home runtime..."
   git -C "$NATIVE_REPO" checkout -- server/server.py 2>/dev/null || true
   git -C "$NATIVE_REPO" pull --ff-only || true
-  if [[ -x "$NATIVE_SERVER_DIR/.venv/bin/pip" ]]; then
-    "$NATIVE_SERVER_DIR/.venv/bin/pip" install --quiet --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0" || true
+  if [[ -x "$NATIVE_SERVER_DIR/.venv/bin/python" ]]; then
+    if [[ "$UPGRADE_DEPS" == "1" ]] || ! "$NATIVE_SERVER_DIR/.venv/bin/python" -c "import mcp, uvicorn" >/dev/null 2>&1; then
+      "$NATIVE_SERVER_DIR/.venv/bin/pip" install --quiet --no-cache-dir "mcp>=2.3.0" "uvicorn>=0.54.0" || true
+    fi
   fi
 fi
 
 echo "==> 4/5 Re-applying Android, privacy, and token-saving patches..."
-proot-distro login ubuntu -- python3 - < "$SCRIPT_DIR/apply_patches.py"
+if has_ubuntu_proot; then
+  proot-distro login ubuntu -- python3 - < "$SCRIPT_DIR/apply_patches.py"
+fi
 if [[ -f "$NATIVE_SERVER_DIR/server.py" ]]; then
   python3 "$SCRIPT_DIR/apply_patches.py" "$NATIVE_SERVER_DIR/server.py"
 fi

@@ -23,6 +23,7 @@ NGROK_LOG="$HOME/ngrok.log"
 AGY_LOG="$HOME/agy_mcp.log"
 RUNTIME_MODE="${RUNTIME_MODE:-proot}"
 NATIVE_ALLOW_PKG_INSTALL="${NATIVE_ALLOW_PKG_INSTALL:-1}"
+NATIVE_RUNTIME_READY=0
 
 FORCE_RESTART=0
 SWITCH_MODE=""
@@ -104,9 +105,27 @@ tunnel_live() {
 
 watchdog_running() {
   [[ -f "$WATCHDOG_PID_FILE" ]] || return 1
-  local pid
+  local pid cmdline
   pid="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+  cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+  [[ -z "$cmdline" || "$cmdline" == *"agy-start"* || "$cmdline" == *"bash"* ]]
+}
+
+proot_rootfs_dir() {
+  local base="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+  local d
+  for d in "$base/containers/ubuntu" "$base/installed-rootfs/ubuntu"; do
+    if [[ -d "$d" ]]; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+has_ubuntu_proot() {
+  command -v proot-distro >/dev/null 2>&1 && proot_rootfs_dir >/dev/null 2>&1
 }
 
 find_patch_script() {
@@ -127,22 +146,30 @@ sync_state_to_native() {
   if [[ -f "$NATIVE_STATE_DIR/oauth.json" && -f "$NATIVE_STATE_DIR/passphrase" ]]; then
     return 0
   fi
-  if command -v proot-distro >/dev/null 2>&1; then
-    local proot_pass proot_oauth
-    proot_pass="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null' 2>/dev/null || true)"
-    proot_oauth="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/oauth.json" 2>/dev/null' 2>/dev/null || true)"
-    if [[ -n "$proot_pass" && ! -f "$NATIVE_STATE_DIR/passphrase" ]]; then
-      printf '%s\n' "$proot_pass" > "$NATIVE_STATE_DIR/passphrase"
-      chmod 600 "$NATIVE_STATE_DIR/passphrase"
-    fi
-    if [[ -n "$proot_oauth" && ! -f "$NATIVE_STATE_DIR/oauth.json" ]]; then
-      printf '%s\n' "$proot_oauth" > "$NATIVE_STATE_DIR/oauth.json"
-      chmod 600 "$NATIVE_STATE_DIR/oauth.json"
-    fi
+  local rootfs="" proot_pass="" proot_oauth=""
+  if rootfs="$(proot_rootfs_dir 2>/dev/null)"; then
+    local pstate="$rootfs/home/agy/.local/state/agy-at-home"
+    [[ -r "$pstate/passphrase" ]] && proot_pass="$(cat "$pstate/passphrase" 2>/dev/null || true)"
+    [[ -r "$pstate/oauth.json" ]] && proot_oauth="$(cat "$pstate/oauth.json" 2>/dev/null || true)"
+  fi
+  if [[ -z "$proot_pass" || -z "$proot_oauth" ]] && has_ubuntu_proot; then
+    [[ -z "$proot_pass" ]] && proot_pass="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null' 2>/dev/null || true)"
+    [[ -z "$proot_oauth" ]] && proot_oauth="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/oauth.json" 2>/dev/null' 2>/dev/null || true)"
+  fi
+  if [[ -n "$proot_pass" && ! -f "$NATIVE_STATE_DIR/passphrase" ]]; then
+    printf '%s\n' "$proot_pass" > "$NATIVE_STATE_DIR/passphrase"
+    chmod 600 "$NATIVE_STATE_DIR/passphrase"
+  fi
+  if [[ -n "$proot_oauth" && ! -f "$NATIVE_STATE_DIR/oauth.json" ]]; then
+    printf '%s\n' "$proot_oauth" > "$NATIVE_STATE_DIR/oauth.json"
+    chmod 600 "$NATIVE_STATE_DIR/oauth.json"
   fi
 }
 
 ensure_native_runtime() {
+  if [[ "$NATIVE_RUNTIME_READY" == "1" && -x "$NATIVE_SERVER_DIR/.venv/bin/python" ]]; then
+    return 0
+  fi
   mkdir -p "$NATIVE_BASE"
   chmod 700 "$NATIVE_BASE"
 
@@ -187,13 +214,7 @@ ensure_native_runtime() {
   fi
 
   sync_state_to_native
-}
-
-ensure_proot_dns() {
-  proot-distro login ubuntu -- bash -c '
-    grep -q "2606:4700:4700::1111" /etc/resolv.conf 2>/dev/null && exit 0
-    printf "nameserver 2606:4700:4700::1111\nnameserver 2001:4860:4860::8888\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf
-  ' >/dev/null 2>&1 || true
+  NATIVE_RUNTIME_READY=1
 }
 
 stop_pid_file() {
@@ -256,10 +277,12 @@ start_ngrok() {
     nohup "$native_ngrok" http --url="${NGROK_DOMAIN}" "${PORT}" --log=stdout --log-level=warn \
       >"$NGROK_LOG" 2>&1 </dev/null &
     echo $! > "$NGROK_PID_FILE"
-  elif command -v proot-distro >/dev/null 2>&1 && proot-distro login ubuntu -- true >/dev/null 2>&1; then
-    ensure_proot_dns
-    nohup proot-distro login ubuntu -- su - agy -c \
-      "ngrok http --url=${NGROK_DOMAIN} ${PORT} --log=stdout --log-level=warn" \
+  elif has_ubuntu_proot; then
+    nohup proot-distro login ubuntu -- bash -c '
+      grep -q "2606:4700:4700::1111" /etc/resolv.conf 2>/dev/null || \
+        printf "nameserver 2606:4700:4700::1111\nnameserver 2001:4860:4860::8888\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf
+      exec su - agy -c "ngrok http --url=$1 $2 --log=stdout --log-level=warn"
+    ' _ "${NGROK_DOMAIN}" "${PORT}" \
       >"$NGROK_LOG" 2>&1 </dev/null &
     echo $! > "$NGROK_PID_FILE"
   elif [[ -n "$native_ngrok" ]]; then
@@ -313,13 +336,26 @@ start_watchdog() {
   (
     set +e
     trap '' HUP
+    local sleep_sec=20
+    local tunnel_fails=0
     while true; do
-      sleep 20
+      sleep "$sleep_sec"
       if ! tunnel_live; then
-        sleep 4
+        sleep 6
         if ! tunnel_live; then
           start_ngrok || true
+          tunnel_fails=$((tunnel_fails + 1))
+          if (( tunnel_fails >= 3 )); then
+            sleep_sec=120
+          elif (( tunnel_fails == 2 )); then
+            sleep_sec=60
+          else
+            sleep_sec=40
+          fi
         fi
+      else
+        tunnel_fails=0
+        sleep_sec=20
       fi
       if ! port_open "$PORT"; then
         sleep 3
@@ -335,11 +371,16 @@ start_watchdog() {
 read_passphrase() {
   if [[ "$RUNTIME_MODE" == "native" ]]; then
     cat "$NATIVE_STATE_DIR/passphrase" 2>/dev/null || true
-  else
-    proot-distro login ubuntu -- su - agy -c \
-      'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' \
-      2>/dev/null || true
+    return 0
   fi
+  local rootfs=""
+  if rootfs="$(proot_rootfs_dir 2>/dev/null)" && [[ -r "$rootfs/home/agy/.local/state/agy-at-home/passphrase" ]]; then
+    cat "$rootfs/home/agy/.local/state/agy-at-home/passphrase" 2>/dev/null || true
+    return 0
+  fi
+  proot-distro login ubuntu -- su - agy -c \
+    'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' \
+    2>/dev/null || true
 }
 
 if command -v termux-wake-lock >/dev/null 2>&1; then

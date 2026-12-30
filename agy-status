@@ -35,7 +35,12 @@ if port_open 4040; then
 fi
 if [[ -f "$WATCHDOG_PID_FILE" ]]; then
   WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
-  [[ -n "$WD_PID" ]] && kill -0 "$WD_PID" 2>/dev/null && WD_UP="RUNNING (pid $WD_PID)"
+  if [[ -n "$WD_PID" ]] && kill -0 "$WD_PID" 2>/dev/null; then
+    WD_CMD="$(tr '\0' ' ' < "/proc/${WD_PID}/cmdline" 2>/dev/null || true)"
+    if [[ -z "$WD_CMD" || "$WD_CMD" == *"agy-start"* || "$WD_CMD" == *"bash"* ]]; then
+      WD_UP="RUNNING (pid $WD_PID)"
+    fi
+  fi
 fi
 
 echo "Runtime Mode            : $RUNTIME_MODE ($([[ "$RUNTIME_MODE" == "native" ]] && echo 'Termux' || echo 'Ubuntu proot'))"
@@ -48,11 +53,24 @@ fi
 if [[ "${HANDOFF_MODE:-0}" == "1" ]]; then
   echo "Handoff Mode            : ON (HANDOFF.md)"
 fi
+if [[ "${MESH_MODE:-0}" == "1" ]]; then
+  echo "Mesh Mode               : ON (agy-ctl)"
+fi
 
+PASS=""
 if [[ "$RUNTIME_MODE" == "native" ]]; then
   PASS="$(cat "$NATIVE_STATE_DIR/passphrase" 2>/dev/null || true)"
 else
-  PASS="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' 2>/dev/null || true)"
+  PROOT_BASE="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+  for _d in "$PROOT_BASE/containers/ubuntu" "$PROOT_BASE/installed-rootfs/ubuntu"; do
+    if [[ -r "$_d/home/agy/.local/state/agy-at-home/passphrase" ]]; then
+      PASS="$(cat "$_d/home/agy/.local/state/agy-at-home/passphrase" 2>/dev/null || true)"
+      break
+    fi
+  done
+  if [[ -z "$PASS" ]]; then
+    PASS="$(proot-distro login ubuntu -- su - agy -c 'cat "$HOME/.local/state/agy-at-home/passphrase" 2>/dev/null || find "$HOME" -maxdepth 4 -name passphrase -type f -exec cat {} \; 2>/dev/null | head -n 1' 2>/dev/null || true)"
+  fi
 fi
 if [[ -n "$PASS" ]]; then
   echo "Passphrase              : $PASS"
