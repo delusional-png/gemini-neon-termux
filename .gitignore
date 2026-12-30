@@ -5,3 +5,6 @@ config.env
 __pycache__/
 *.pyc
 .DS_Store
+addons/agy-app/build_local/
+addons/agy-app/build_ci/
+addons/agy-app/dist/

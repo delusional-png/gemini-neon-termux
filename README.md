@@ -263,6 +263,14 @@ Want to use **multiple Gemini accounts** on the same project with shared context
   ```
 * **Full step-by-step guide, prompts, & command reference:** See [`addons/agy-mesh/README.md`](addons/agy-mesh/README.md).
 
+## Optional Add-on: `AGY Control` Android App (`addons/agy-app`)
+
+Want a tiny (~41 KB) native Android companion app with a **persistent notification panel** (task/build progress bar + 1-tap **Pause/Resume**, **Refresh**, **Stop**), an Android **Quick Settings tile**, and a 4-tab touch UI for every `agy-start`/`agy-stop` and `agy-ctl` command?
+
+* **Works for any Termux + `gemini-neon-termux` setup:** Zero hardcoded paths or domains, talks directly to Termux via `com.termux.permission.RUN_COMMAND`, and adds **0 MB** of extra Termux background RAM.
+* **Download prebuilt APK:** Grab `AGY-Control.apk` from [GitHub Releases](https://github.com/delusional-png/gemini-neon-termux/releases), or build it locally in Termux in ~3 seconds (`addons/agy-app/build-local.sh`).
+* **Full setup & build guide:** See [`addons/agy-app/README.md`](addons/agy-app/README.md).
+
 ---
 
 ## Updates
@@ -276,6 +284,7 @@ Want to use **multiple Gemini accounts** on the same project with shared context
 * **Live PID & RAM readout (`agy-status`):** Shows live PID and RSS memory usage (MB) from `/proc/<pid>/status` for MCP and `ngrok` at 0ms overhead.
 * **Instant Pause mode (`agy-stop --tunnel-only`) & JSON status (`agy-ctl status --json`):** Stops only `ngrok` + watchdog while keeping local `server.py` warm for session-preserving resumes, and adds machine-readable JSON output to `addons/agy-mesh/agy-ctl` for companion UIs.
 * **Commit-aware `uv sync` skip (`update.sh`):** Skips slow `proot` `uv sync` runs when upstream `agy-at-home` has no new commits and `.venv/bin/python` already exists (pass `--upgrade-deps` to force).
+* **Optional `AGY Control` Android companion app (`addons/agy-app/`):** Added a ~41 KB pure-Java Android APK (with automated GitHub Actions build workflow) providing a persistent notification panel (progress bar + Pause/Resume, Refresh, Stop), Quick Settings tile, and 4-tab touch UI for MCP + `agy-mesh` controls.
 
 ### v1.3.3 (2026-12-31)
 * **Smart adaptive watchdog (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (`6s` apart) before restarting `ngrok`, and backs off polling (`20s -> 40s -> 60s -> 120s`) while offline before resetting to `20s` once online.

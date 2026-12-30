@@ -1,0 +1,124 @@
+name: Build AGY Control APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "addons/agy-app/**"
+      - ".github/workflows/build-agy-control.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Resolve Android SDK build-tools & android-35 platform
+        id: sdk
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+          BUILD_TOOLS="$(ls -d "$SDK/build-tools/"35.* "$SDK/build-tools/"34.* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$BUILD_TOOLS" || ! -x "$BUILD_TOOLS/aapt2" ]]; then
+            yes | "$SDKMANAGER" "build-tools;35.0.0" >/dev/null
+            BUILD_TOOLS="$SDK/build-tools/35.0.0"
+          fi
+
+          ANDROID_JAR="$SDK/platforms/android-35/android.jar"
+          if [[ ! -f "$ANDROID_JAR" ]]; then
+            yes | "$SDKMANAGER" "platforms;android-35" >/dev/null
+          fi
+
+          echo "build_tools=$BUILD_TOOLS" >> "$GITHUB_OUTPUT"
+          echo "android_jar=$ANDROID_JAR" >> "$GITHUB_OUTPUT"
+          echo "Using BUILD_TOOLS=$BUILD_TOOLS"
+          echo "Using ANDROID_JAR=$ANDROID_JAR"
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.AGY_CONTROL_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/agy-sign
+          if [[ -n "${KEYSTORE_B64:-}" ]]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/agy-sign/release.keystore
+          else
+            keytool -genkeypair -v -keystore /tmp/agy-sign/release.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AGY Control,O=gemini-neon-termux,C=US" >/dev/null 2>&1
+          fi
+
+      - name: Build, align, and sign AGY-Control.apk
+        env:
+          BUILD_TOOLS: ${{ steps.sdk.outputs.build_tools }}
+          ANDROID_JAR: ${{ steps.sdk.outputs.android_jar }}
+          KS_PASS: ${{ secrets.AGY_CONTROL_KS_PASS || 'android' }}
+          KEY_PASS: ${{ secrets.AGY_CONTROL_KEY_PASS || 'android' }}
+          KEY_ALIAS: ${{ secrets.AGY_CONTROL_KEY_ALIAS || 'androiddebugkey' }}
+        run: |
+          set -euo pipefail
+          cd addons/agy-app
+          rm -rf build_ci dist && mkdir -p build_ci/{gen,classes,dex} dist
+
+          "$BUILD_TOOLS/aapt2" compile --dir app/src/main/res -o build_ci/res.zip
+          "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" \
+            --manifest app/src/main/AndroidManifest.xml \
+            --min-sdk-version 26 --target-sdk-version 35 \
+            --version-code 1 --version-name 1.0.0 \
+            --java build_ci/gen -o build_ci/unaligned.apk build_ci/res.zip
+
+          javac --release 17 -cp "$ANDROID_JAR" -d build_ci/classes \
+            $(find app/src/main/java build_ci/gen -name "*.java")
+
+          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" \
+            --output build_ci/dex $(find build_ci/classes -name "*.class")
+
+          (cd build_ci/dex && zip -q ../unaligned.apk classes.dex)
+          "$BUILD_TOOLS/zipalign" -f -P 16 4 build_ci/unaligned.apk build_ci/aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/agy-sign/release.keystore \
+            --ks-pass "pass:${KS_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --out dist/AGY-Control.apk \
+            build_ci/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --print-certs dist/AGY-Control.apk
+          (cd dist && sha256sum AGY-Control.apk > AGY-Control.apk.sha256)
+          ls -lh dist/
+          cat dist/AGY-Control.apk.sha256
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AGY-Control-APK
+          path: |
+            addons/agy-app/dist/AGY-Control.apk
+            addons/agy-app/dist/AGY-Control.apk.sha256
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            addons/agy-app/dist/AGY-Control.apk \
+            addons/agy-app/dist/AGY-Control.apk.sha256 \
+            --clobber

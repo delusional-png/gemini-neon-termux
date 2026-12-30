@@ -14,6 +14,9 @@ Makes startups, restarts, diagnostics, and updates noticeably faster and race-fr
 * **Instant Pause (`agy-stop --tunnel-only`) & JSON status (`agy-ctl status --json`):** Cuts external tunnel access while keeping `server.py` warm locally so `agy-start` resumes without losing active sessions, and adds structured JSON output to `addons/agy-mesh/agy-ctl` for companion UIs.
 * **Commit-aware `uv sync` skipping (`update.sh`):** Only runs `proot` `uv sync` when upstream `agy-at-home` actually pulled new commits, `.venv` is missing, or `--upgrade-deps` is passed.
 
+### Optional Add-on: `AGY Control` Companion App (`addons/agy-app/`)
+* **~41 KB pure-Java Android APK** (auto-built via `.github/workflows/build-agy-control.yml` and attached to releases): persistent notification panel with task/build progress bar and 1-tap **Pause/Resume**, **Refresh**, and **Stop** buttons, Android Quick Settings tile, and a 4-tab touch UI covering every `agy-start`/`agy-stop` and `agy-ctl` command with zero hardcoded paths or extra Termux background RAM.
+
 ### Upgrade
 ```bash
 cd ~/gemini-neon-termux && ./update.sh
