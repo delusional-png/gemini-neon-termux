@@ -8,7 +8,7 @@ Improves connection stability during long sessions and restarts without changing
 * **Watchdog `tunnel_live` 2-strike debounce (`agy-start`):** Waits 4 seconds and re-checks before restarting `ngrok`, preventing brief network hiccups from causing sudden mid-session drops.
 * **Port-release wait loop (`agy-start`):** Polls until `:8791` and `:4040` actually close before starting the new process, avoiding `Address already in use` errors on restart.
 * **Exact PID-file tracking (`agy-start` & `agy-stop`):** Stops verified `mcp.pid` and `ngrok.pid` processes first and removes overly broad `.venv/bin/python.*server\.py` `pkill` matching.
-* **Safe native `ngrok` preference (`agy-start`):** Uses native Termux `ngrok` in `--native` mode only when a valid `authtoken:` config is present; otherwise stays on Ubuntu `proot` `ngrok`.
+* **Safe `ngrok` config check (`agy-start`):** Keeps `ngrok` in Ubuntu `proot` on unrooted Android (where standard Linux Go binaries hit `SIGSYS` on `faccessat2`), and only uses an external native `ngrok` binary if it is explicitly configured with a valid `authtoken:`.
 * **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
 
 ### Optional Add-on (Not Installed Automatically)

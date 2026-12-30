@@ -15,26 +15,58 @@ Built on top of [Wizhill05/agy-at-home](https://github.com/Wizhill05/agy-at-home
 
 ---
 
-## How It Works (In Plain English)
+## How It Works
 
-When you run `agy-start` in Termux, three lightweight pieces work together:
+### Architecture & Request Flow
+
+When you run `agy-start` in Termux, your AI client talks to your Android workspace through a 3-stage local bridge:
 
 ```text
-Gemini / Claude / ChatGPT (Web or Mobile App)
-        │  HTTPS (OAuth 2.1 + your passphrase)
+Gemini / Claude / ChatGPT / Cursor  (Web, Mobile App, or Desktop)
+        │  HTTPS POST /mcp  (Streamable HTTP MCP + OAuth 2.1 Bearer token)
         ▼
-Static ngrok Tunnel  (https://your-name.ngrok-free.dev/mcp)
-        │  Localhost port 8791
+ngrok Static Tunnel  (Ubuntu proot · local API on 127.0.0.1:4040)
+        │  Forwards https://<your-domain>/mcp -> 127.0.0.1:8791
         ▼
-agy-at-home MCP Server  (Ubuntu proot or --native Termux)
-        │  File & shell tools with safety/token guardrails
+agy-at-home MCP Server  (127.0.0.1:8791 · Ubuntu proot OR --native Termux)
+        │  Patched by apply_patches.py (token caps, hidden paths, Safety Guard v4)
         ▼
-Your Termux Workspace  (~/your-repos)
+Your Termux Workspace  ($WORKSPACE_DIR, default: $HOME)
 ```
 
-1. **MCP Server (`server.py`):** Runs locally on `127.0.0.1:8791` (either inside Ubuntu `proot` by default, or directly in Termux with `--native`). It exposes `list_files`, `read_file`, `edit_file`, `write_file`, `search`, and `run_command` to your AI client.
-2. **Static `ngrok` Tunnel:** Gives your local port `8791` one permanent HTTPS URL so you only pair your AI client **once**—never copy-pasting rotating URLs again.
-3. **Auto-Reconnect Watchdog + Session Preservation:** A tiny background loop checks your tunnel and server every 20 seconds. If a brief network blip hits, it waits and double-checks (2-strike debounce) before restarting `ngrok`, and keeps `server.py` alive so your active Gemini chat doesn't lose its session.
+1. **One-Time OAuth 2.1 Pairing:** On first connection, your AI client discovers OAuth endpoints at `https://<your-domain>/mcp`, redirects you to enter your random 24-character passphrase, and stores an OAuth token in `oauth.json`. Because your `ngrok` dev domain is static, you never have to re-pair after closing Termux.
+2. **MCP Server (`server.py` on `127.0.0.1:8791`):** Runs either inside Ubuntu `proot` (default) or directly in native Termux (`agy-start --native`). It exposes 6 core tools—`list_files`, `read_file`, `edit_file`, `write_file`, `search`, and `run_command`—with `apply_patches.py` enforcing workspace boundaries, hidden paths, Safety Guard v4, and compact output caps.
+3. **Why `ngrok` Stays in Ubuntu `proot` (Even in `--native` Mode):** On unrooted Android, running standard prebuilt Linux `arm64` Go binaries like `ngrok` directly in Termux hits Android's `seccomp` filter (`SIGSYS: bad system call` on `faccessat2`) and fails DNS/TLS lookups because Android has no root `/etc/resolv.conf` or `/etc/ssl/certs/`. Running `ngrok` inside Ubuntu `proot` translates those syscalls cleanly and provides `/etc/resolv.conf` (automatically seeded by `agy-start` with IPv6 + IPv4 resolvers) and system CA certificates. In `--native` mode, you still get full native Termux speed and direct tool access for `server.py`, while `ngrok` stays reliably inside `proot`.
+
+### How Sessions Stay Alive (Anti-Drop Design)
+
+Mobile networks, Android Doze, and reverse proxies normally cause frequent MCP disconnects. This repo stacks four lightweight safeguards to keep long chats connected:
+
+* **`uvicorn` Keep-Alive (`timeout_keep_alive=75`):** Raises keep-alive from `uvicorn`'s 5-second default to 75 seconds to stop idle TCP resets behind `ngrok`.
+* **No Idle Session Expiry (`session_idle_timeout=None`):** Prevents the MCP SDK from evicting stateful sessions during long pauses.
+* **Stale-Session Resurrection (`apply_patches.py`):** If `server.py` restarts while Gemini still caches an old `mcp-session-id`, patched `_handle_stateful_request` transparently serves authenticated `POST /mcp` calls via stateless fallback (`200 OK` with the same session header) instead of returning `404` and triggering Gemini's `404 -> 401` disconnect spiral.
+* **Debounced Auto-Reconnect Watchdog + Wake-Lock (`agy-start`):** Holds `termux-wake-lock` while active and probes every 20 seconds. It requires **2 consecutive failures** (`4s` apart for `ngrok`'s `/api/tunnels`, `3s` apart for port `8791`) before restarting a component—and if only `ngrok` drops, `server.py` stays untouched so active chats keep running seamlessly.
+
+### Repository Map (What Each File Does)
+
+| File | Role |
+| :--- | :--- |
+| `install.sh` | First-time setup: installs Termux packages + Ubuntu `proot-distro`, creates the `agy` user, clones `agy-at-home` (MCP server only), installs `ngrok`, patches `server.py`, saves `config.env` (`0600`), and installs `agy-*` commands into `$PREFIX/bin`. |
+| `agy-start` | Starts or heals the bridge, acquires `termux-wake-lock`, switches between `--proot` and `--native` (migrating OAuth tokens automatically), tracks exact `mcp.pid`/`ngrok.pid`, waits for ports to close cleanly on restarts, and launches the watchdog. |
+| `agy-stop` | Stops the watchdog, `ngrok`, and `server.py` via verified PID files (with scoped fallbacks so other dev servers aren't killed) and releases `termux-wake-unlock`. `--revoke` wipes OAuth tokens and rotates the passphrase across both modes. |
+| `agy-status` | Prints active runtime mode, `:8791` server state, live `ngrok` tunnel health (`127.0.0.1:4040/api/tunnels`), watchdog PID, permanent MCP URL, and passphrase. |
+| `apply_patches.py` | Idempotent patcher for upstream `server.py` (hidden-folder enforcement in workspace mode, Android `$PREFIX/bin/bash` fallback replacing `bwrap`, Safety Guard v4, token-saving caps, keep-alive, and stale-session resurrection). |
+| `update.sh` | Safe one-command updater: pulls latest repo & upstream `agy-at-home`, updates CLI commands, re-patches both `proot` and native runtimes, clears `uv`/`apt` caches, and preserves `config.env` + OAuth sessions. |
+| `addons/agy-mesh/` | Opt-in multi-account shared-memory & `git worktree` add-on (`agy-ctl`). Never installed automatically by `install.sh` or `update.sh`. |
+
+### Where Local State, Config, and Logs Live
+
+| Path | Contents |
+| :--- | :--- |
+| `~/.config/gemini-neon-termux/config.env` | Your `NGROK_DOMAIN`, `AGY_MCP_PORT`, `WORKSPACE_DIR`, `HIDDEN_FOLDERS`, `RUNTIME_MODE`, and optional toggles (`0600`). |
+| `~/.config/gemini-neon-termux/{mcp,ngrok,watchdog}.pid` | Active process PIDs tracked by `agy-start` and `agy-stop`. |
+| `~/.local/state/agy-at-home/{passphrase,oauth.json}` | Native-mode auth state (mirrored from Ubuntu `proot`'s `/home/agy/.local/state/agy-at-home/` on first `--native` run). |
+| `~/agy_mcp.log` & `~/ngrok.log` | Live logs for debugging MCP requests or tunnel reconnects. |
 
 ---
 
@@ -133,7 +165,7 @@ agy-start --proot    # Switch back to Ubuntu proot anytime
 ```
 
 * **Zero re-pairing:** Switching to `--native` automatically copies your existing `passphrase` and `oauth.json` so your connected Gemini/MCP client stays paired.
-* **Termux system guardrails:** Safety guard v3 blocks `pkg`/`apt`/`dpkg` uninstall/remove/purge, `termux-reset`, `rm` or shell redirections targeting `$PREFIX` (`/data/data/com.termux/files/usr`), and direct access to the native MCP runtime/state directories. To also block `pkg install`/`upgrade` in native mode, set `NATIVE_ALLOW_PKG_INSTALL=0` in `~/.config/gemini-neon-termux/config.env` and restart.
+* **Termux system guardrails:** Safety Guard v4 blocks `pkg`/`apt`/`dpkg` uninstall/remove/purge, `termux-reset`, `rm` or shell redirections targeting `$PREFIX` (`/data/data/com.termux/files/usr`), and direct access to the native MCP runtime/state directories. To also block `pkg install`/`upgrade` in native mode, set `NATIVE_ALLOW_PKG_INSTALL=0` in `~/.config/gemini-neon-termux/config.env` and restart.
 
 ### Safe One-Command Update (Preserves Config & Auth)
 
@@ -209,8 +241,9 @@ No AI agent with shell access is 100% risk-free. Here is an honest breakdown of 
 
 ### Prevent Mid-Session Drops (Recommended for Long Chats)
 
-1. **Disable Android battery throttling on Termux:** Open **Android Settings → Apps → Termux → Battery** and set it to **Unrestricted** (and enable **Allow background activity** / **Allow auto-launch** on OnePlus/Xiaomi/Samsung devices). This stops Android Doze from killing `ngrok` heartbeats while your screen is off or you switch apps.
-2. **Optional — Use native Termux `ngrok` in `--native` mode:** By default, `ngrok` runs inside Ubuntu `proot`. If you use `agy-start --native` and want lower RAM usage (~30–40 MB saved) and fewer DNS timeouts, drop the Linux `arm64` `ngrok` binary into `~/.local/bin/ngrok` and run `~/.local/bin/ngrok config add-authtoken <YOUR_TOKEN>`. `agy-start` automatically detects a configured native `ngrok` and uses it—and safely falls back to Ubuntu `proot` if it isn't configured.
+1. **Disable Android battery throttling on Termux:** Open **Android Settings → Apps → Termux → Battery** and set it to **Unrestricted** (and enable **Allow background activity** / **Allow auto-launch** on OnePlus/Xiaomi/Samsung devices). On Android, most mid-session `heartbeat timeout` or DNS `i/o timeout` errors in `~/ngrok.log` happen because Android Doze suspends Termux's network socket while the screen is off or you switch apps.
+2. **Heal with `agy-start` instead of `agy-start --restart`:** If your tunnel drops after switching Wi-Fi/mobile networks, running plain `agy-start` restarts only `ngrok` while keeping `server.py` (and Gemini's active session) alive.
+3. **Keep `ngrok` inside Ubuntu `proot` on unrooted Android:** Do not replace `proot` `ngrok` with the standard Linux `arm64` binary in Termux—Android's seccomp filter kills it with `SIGSYS` (`faccessat2`) and it lacks `/etc/resolv.conf` and `/etc/ssl/certs/`. `agy-start` automatically seeds Ubuntu `proot`'s `/etc/resolv.conf` with IPv6 + IPv4 resolvers so `proot` `ngrok` works reliably across Wi-Fi and mobile data.
 
 ---
 
@@ -238,7 +271,7 @@ Want to use **multiple Gemini accounts** on the same project with shared context
 * **Anti-drop watchdog debounce (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (4s apart) before restarting `ngrok`, preventing brief network blips from force-killing a live Gemini ↔ MCP connection.
 * **Clean port-release wait on restart (`agy-start`):** Waits for ports `8791` and `4040` to actually close before relaunching instead of a fixed `0.3s` sleep, preventing `Address already in use` errors on restart.
 * **Exact PID-file shutdown (`agy-start` / `agy-stop`):** Tracks `mcp.pid` and `ngrok.pid` with `/proc/<pid>/cmdline` verification instead of broad `.venv/bin/python.*server\.py` `pkill` scans.
-* **Safe native `ngrok` preference (`agy-start`):** In `--native` mode, uses a native Termux `ngrok` binary automatically if configured with a valid `authtoken:`, falling back cleanly to Ubuntu `proot` otherwise.
+* **Safe `ngrok` config check (`agy-start`):** Keeps `ngrok` in Ubuntu `proot` on unrooted Android (where standard Linux Go binaries hit `SIGSYS` on `faccessat2`), and only uses an external native `ngrok` binary if it is explicitly configured with a valid `authtoken:`.
 * **Termux Safety Guard v4 (`apply_patches.py`):** Scopes the auth-file regex to `agy-at-home/passphrase` so normal `grep`/git commands aren't falsely blocked, and adds an opt-in `MESH_MODE=1` prompt hook (default `0`).
 * **Optional multi-account add-on (`addons/agy-mesh/`):** Added `agy-ctl`, copy-paste prompts, audit tests, and standalone `install.sh` / `uninstall.sh` as an opt-in add-on (not auto-installed into Termux).
 
