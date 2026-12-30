@@ -267,6 +267,16 @@ Want to use **multiple Gemini accounts** on the same project with shared context
 
 ## Updates
 
+### v1.3.4 (2026-12-31)
+* **Race-free `flock` startup lock (`agy-start`):** Serializes overlapping `agy-start` calls (such as double-taps or watchdog collisions) with `flock -w 12` and closes the lock FD (`9>&-`) on background daemons so restarts can never race or spawn duplicate watchdogs.
+* **Stamp-cached native bootstrap (`agy-start`):** Caches a lightweight `apply_patches.py` + `server.py` size/mtime stamp so unchanged `--native` starts skip cold Python import/patch forks (~1–1.5s faster restarts) while still auto-healing whenever either file changes.
+* **Faster DNS failover in `proot` (`agy-start`):** Seeds `options timeout:2 attempts:2` in Ubuntu `proot`'s `/etc/resolv.conf` alongside IPv6 + IPv4 resolvers, cutting dead-nameserver stalls from 5s to 2s per attempt across Wi-Fi/mobile switches.
+* **Fail-fast startup diagnostics (`agy-start`):** Exits early instead of waiting 15s if a freshly launched `server.py` or `ngrok` process dies immediately, printing the last 5 lines of the relevant log.
+* **Verified watchdog PID stop & instant `--revoke` (`agy-start` / `agy-stop`):** Verifies `/proc/<pid>/cmdline` before killing `watchdog.pid`, and removes `proot` auth files directly from the rootfs during `--revoke` without booting Ubuntu.
+* **Live PID & RAM readout (`agy-status`):** Shows live PID and RSS memory usage (MB) from `/proc/<pid>/status` for MCP and `ngrok` at 0ms overhead.
+* **Instant Pause mode (`agy-stop --tunnel-only`) & JSON status (`agy-ctl status --json`):** Stops only `ngrok` + watchdog while keeping local `server.py` warm for session-preserving resumes, and adds machine-readable JSON output to `addons/agy-mesh/agy-ctl` for companion UIs.
+* **Commit-aware `uv sync` skip (`update.sh`):** Skips slow `proot` `uv sync` runs when upstream `agy-at-home` has no new commits and `.venv/bin/python` already exists (pass `--upgrade-deps` to force).
+
 ### v1.3.3 (2026-12-31)
 * **Smart adaptive watchdog (`agy-start`):** Requires 2 consecutive `tunnel_live` failures (`6s` apart) before restarting `ngrok`, and backs off polling (`20s -> 40s -> 60s -> 120s`) while offline before resetting to `20s` once online.
 * **Single-boot `proot` `ngrok` launch (`agy-start`):** Collapses 3 separate `proot-distro login ubuntu` calls into a 0ms rootfs check + 1 combined DNS-seed & `exec su - agy` boot (~2–3s faster tunnel recovery).

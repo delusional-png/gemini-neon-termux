@@ -253,6 +253,23 @@ class AgyMeshAuditTest(unittest.TestCase):
         self.assertIsNotNone(re.search(pat_str, "cat ~/.local/state/agy-at-home/passphrase"))
         self.assertIsNotNone(re.search(pat_str, "cat /home/agy/agy-at-home/passphrase"))
 
+    def test_status_json_output(self) -> None:
+        import json
+        self._ctl(["init", str(self.repo)])
+        self._ctl(["task-add", "demo-repo", "--id", "T1", "--owner", "A", "--title", "First task", "--status", "done"])
+        self._ctl(["task-add", "demo-repo", "--id", "T2", "--owner", "B", "--title", "Second task", "--status", "doing"])
+        self._ctl(["spawn", "demo-repo", "acc2"])
+        res = self._ctl(["status", "--json"])
+        data = json.loads(res.stdout)
+        self.assertIn(data["state"], ("ONLINE", "PAUSED", "OFFLINE"))
+        self.assertEqual(len(data["projects"]), 1)
+        proj = data["projects"][0]
+        self.assertEqual(proj["name"], "demo-repo")
+        self.assertEqual(proj["tasks_total"], 2)
+        self.assertEqual(proj["tasks_done"], 1)
+        self.assertEqual(len(proj["workers"]), 1)
+        self.assertEqual(proj["workers"][0]["name"], "acc2")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

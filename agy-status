@@ -18,19 +18,36 @@ port_open() {
   return 1
 }
 
+proc_mem_tag() {
+  local pattern="$1"
+  local pid rss_kb
+  pid="$(pgrep -fn "$pattern" 2>/dev/null || true)"
+  [[ -n "$pid" && -r "/proc/${pid}/status" ]] || return 1
+  rss_kb="$(awk '/^VmRSS:/ {print $2; exit}' "/proc/${pid}/status" 2>/dev/null || true)"
+  if [[ -n "$rss_kb" ]]; then
+    printf 'pid %s, %s MB' "$pid" "$(( (rss_kb + 512) / 1024 ))"
+  else
+    printf 'pid %s' "$pid"
+  fi
+}
+
 MCP_UP="OFFLINE"
 NGROK_UP="OFFLINE"
 WD_UP="STOPPED"
-port_open "$PORT" && MCP_UP="ONLINE"
+if port_open "$PORT"; then
+  MCP_META="$(proc_mem_tag "agy-at-home/server.*server\.py" || true)"
+  MCP_UP="ONLINE${MCP_META:+ (${MCP_META})}"
+fi
 if port_open 4040; then
+  NGROK_META="$(proc_mem_tag "ngrok http" || true)"
   if command -v curl >/dev/null 2>&1; then
     if curl -fsS --max-time 2 "http://127.0.0.1:4040/api/tunnels" 2>/dev/null | grep -q '"public_url"'; then
-      NGROK_UP="ONLINE (tunnel live)"
+      NGROK_UP="ONLINE (tunnel live${NGROK_META:+, ${NGROK_META}})"
     else
-      NGROK_UP="STALE (port 4040 open, no active tunnel)"
+      NGROK_UP="STALE (port 4040 open, no active tunnel${NGROK_META:+, ${NGROK_META}})"
     fi
   else
-    NGROK_UP="ONLINE"
+    NGROK_UP="ONLINE${NGROK_META:+ (${NGROK_META})}"
   fi
 fi
 if [[ -f "$WATCHDOG_PID_FILE" ]]; then

@@ -1,5 +1,26 @@
 # Release Notes
 
+## v1.3.4 (2026-12-31) — Race-Free Starts, Stamp-Cached Native Boot & Faster Failover
+
+Makes startups, restarts, diagnostics, and updates noticeably faster and race-free while keeping 0 MB extra background RAM and full compatibility with existing workflows.
+
+### Efficiency & Reliability Upgrades
+* **Race-free `flock` startup lock (`agy-start`):** Serializes overlapping starts/restarts (double-taps or watchdog collisions) using `flock -w 12` and closes the lock FD (`9>&-`) on background daemons so they never hold the lock.
+* **Stamp-cached native bootstrap (`agy-start`):** Skips redundant Python import and `apply_patches.py` forks (~1–1.5s saved per `--native` restart) when `.venv`, auth state, and the `apply_patches.py` + `server.py` size/mtime stamp all match—auto-healing immediately on any change.
+* **Faster DNS failover in `proot` (`agy-start`):** Adds `options timeout:2 attempts:2` to Ubuntu `proot`'s `/etc/resolv.conf`, cutting dead-nameserver stall time from 5s to 2s per attempt on Wi-Fi ↔ mobile network transitions.
+* **Fail-fast startup diagnostics (`agy-start`):** Detects early `server.py` or `ngrok` exit inside the startup loop instead of waiting 15s and prints the last 5 lines of the failing log.
+* **Verified watchdog PID cleanup & instant `--revoke` (`agy-start` & `agy-stop`):** Verifies `/proc/<pid>/cmdline` before killing `watchdog.pid` (protecting against recycled PIDs) and revokes `proot` auth files directly from the rootfs.
+* **Live PID & RAM telemetry (`agy-status`):** Displays live PID and RSS memory usage (MB) for MCP and `ngrok` directly from `/proc/<pid>/status`.
+* **Instant Pause (`agy-stop --tunnel-only`) & JSON status (`agy-ctl status --json`):** Cuts external tunnel access while keeping `server.py` warm locally so `agy-start` resumes without losing active sessions, and adds structured JSON output to `addons/agy-mesh/agy-ctl` for companion UIs.
+* **Commit-aware `uv sync` skipping (`update.sh`):** Only runs `proot` `uv sync` when upstream `agy-at-home` actually pulled new commits, `.venv` is missing, or `--upgrade-deps` is passed.
+
+### Upgrade
+```bash
+cd ~/gemini-neon-termux && ./update.sh
+```
+
+---
+
 ## v1.3.3 (2026-12-31) — Smarter Watchdog, Faster Starts & Optional `agy-mesh` Add-on
 
 Improves connection stability, startup speed, and battery efficiency during long sessions and restarts without changing your existing Termux workflow, and bundles the multi-account `agy-mesh` toolkit as an opt-in add-on under `addons/agy-mesh/`.

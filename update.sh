@@ -79,9 +79,13 @@ if has_ubuntu_proot; then
       export PATH=\"\$HOME/.local/bin:\$PATH\"
       cd \"\$HOME/agy-at-home\"
       git checkout -- server/server.py 2>/dev/null || true
+      old_rev=\"\$(git rev-parse HEAD 2>/dev/null || true)\"
       git pull --ff-only
+      new_rev=\"\$(git rev-parse HEAD 2>/dev/null || true)\"
       cd server
-      uv sync --quiet
+      if [[ \"$UPGRADE_DEPS\" == \"1\" || \"\$old_rev\" != \"\$new_rev\" || ! -x .venv/bin/python ]]; then
+        uv sync --quiet
+      fi
       rm -rf \"\$HOME/.cache/uv\" 2>/dev/null || true
     '
     apt-get clean >/dev/null 2>&1 || true

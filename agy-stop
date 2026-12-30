@@ -21,10 +21,34 @@ stop_pid_file() {
   rm -f "$pidfile"
 }
 
-if [[ -f "$WATCHDOG_PID_FILE" ]]; then
-  WD_PID="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
-  [[ -n "$WD_PID" ]] && kill "$WD_PID" 2>/dev/null || true
+stop_watchdog() {
+  [[ -f "$WATCHDOG_PID_FILE" ]] || return 0
+  local pid cmdline
+  pid="$(cat "$WATCHDOG_PID_FILE" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    if [[ -z "$cmdline" || "$cmdline" == *"agy-start"* || "$cmdline" == *"bash"* ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
   rm -f "$WATCHDOG_PID_FILE"
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "Usage: agy-stop [--tunnel-only | --revoke]"
+  echo "  --tunnel-only  Pause external access (stops ngrok & watchdog, keeps local MCP server warm)"
+  echo "  --revoke       Stop everything, wipe OAuth tokens (both modes), and clear passphrase"
+  exit 0
+fi
+
+stop_watchdog
+
+if [[ "${1:-}" == "--tunnel-only" ]]; then
+  stop_pid_file "$NGROK_PID_FILE" "ngrok"
+  pkill -f "ngrok http" 2>/dev/null || true
+  echo "Paused Gemini MCP tunnel (ngrok & watchdog stopped; local MCP server kept alive)."
+  echo "Run 'agy-start' to resume without losing active sessions."
+  exit 0
 fi
 
 stop_pid_file "$NGROK_PID_FILE" "ngrok"
@@ -39,9 +63,19 @@ if command -v termux-wake-unlock >/dev/null 2>&1; then
 fi
 
 if [[ "${1:-}" == "--revoke" ]]; then
-  proot-distro login ubuntu -- su - agy -c \
-    'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"' \
-    2>/dev/null || true
+  PROOT_BASE="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+  PROOT_REVOKED=0
+  for _d in "$PROOT_BASE/containers/ubuntu" "$PROOT_BASE/installed-rootfs/ubuntu"; do
+    if [[ -d "$_d/home/agy/.local/state/agy-at-home" ]]; then
+      rm -f "$_d/home/agy/.local/state/agy-at-home/passphrase" "$_d/home/agy/.local/state/agy-at-home/oauth.json" 2>/dev/null || true
+      PROOT_REVOKED=1
+    fi
+  done
+  if [[ "$PROOT_REVOKED" == "0" ]] && command -v proot-distro >/dev/null 2>&1; then
+    proot-distro login ubuntu -- su - agy -c \
+      'rm -f "$HOME/.local/state/agy-at-home/passphrase" "$HOME/.local/state/agy-at-home/oauth.json"' \
+      2>/dev/null || true
+  fi
   rm -f "$NATIVE_STATE_DIR/passphrase" "$NATIVE_STATE_DIR/oauth.json" 2>/dev/null || true
   echo "Stopped Gemini MCP server, revoked all OAuth tokens, and cleared passphrase."
   echo "Next agy-start will generate a brand-new passphrase."

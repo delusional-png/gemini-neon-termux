@@ -765,17 +765,23 @@ def cmd_dispatch(args: argparse.Namespace) -> None:
 def cmd_status(args: argparse.Namespace) -> None:
     ensure_dirs()
     mcp_port = int(os.environ.get("AGY_MCP_PORT", "8791"))
-    mcp_up = "ONLINE" if port_open(mcp_port) else "OFFLINE"
-    ngrok_up = "ONLINE" if port_open(4040) else "OFFLINE"
+    mcp_online = port_open(mcp_port)
+    ngrok_online = port_open(4040)
+    mcp_up = "ONLINE" if mcp_online else "OFFLINE"
+    ngrok_up = "ONLINE" if ngrok_online else "OFFLINE"
 
     lock_state = "FREE"
+    lock_locked = False
+    lock_meta: dict[str, Any] | None = None
     if BUILD_META_FILE.exists():
         try:
             with file_lock(BUILD_LOCK_FILE, nonblocking=True):
                 lock_state = "FREE"
         except BlockingIOError:
+            lock_locked = True
             try:
                 bm = json.loads(BUILD_META_FILE.read_text(encoding="utf-8"))
+                lock_meta = bm
                 lock_state = f"LOCKED ({bm.get('project')}/{bm.get('worker')} pid={bm.get('pid')})"
             except Exception:
                 lock_state = "LOCKED"
@@ -783,6 +789,56 @@ def cmd_status(args: argparse.Namespace) -> None:
     projects = list_registered_projects()
     if args.project:
         projects = [p for p in projects if p == args.project]
+
+    if args.json:
+        state = "ONLINE" if (mcp_online and ngrok_online) else ("PAUSED" if mcp_online else "OFFLINE")
+        proj_list: list[dict[str, Any]] = []
+        for proj in projects:
+            meta = load_meta(proj)
+            br, dirty = git_dirty_summary(Path(meta["repo"]))
+            tasks = load_tasks(proj)
+            tasks_done = sum(1 for t in tasks if t.get("status") == "done")
+            handoffs = read_tail_sections(project_dir(proj) / "HANDOFF.md", 1)
+            latest_handoff = handoffs[-1] if handoffs else ""
+            workers_out: list[dict[str, Any]] = []
+            for wname, winfo in meta.get("workers", {}).items():
+                wbr, wdirty = git_dirty_summary(Path(winfo["path"]))
+                workers_out.append({
+                    "name": wname,
+                    "path": winfo["path"],
+                    "branch": wbr,
+                    "base": winfo.get("base", meta.get("default_branch", "main")),
+                    "dirty": wdirty,
+                })
+            proj_list.append({
+                "name": proj,
+                "repo": meta["repo"],
+                "default_branch": meta.get("default_branch", "main"),
+                "branch": br,
+                "dirty": dirty,
+                "tasks_total": len(tasks),
+                "tasks_done": tasks_done,
+                "tasks": tasks,
+                "latest_handoff": latest_handoff,
+                "workers": workers_out,
+            })
+        payload = {
+            "version": VERSION,
+            "mesh_home": str(MESH_HOME),
+            "mcp_port": mcp_port,
+            "mcp_online": mcp_online,
+            "ngrok_online": ngrok_online,
+            "state": state,
+            "build_lock": {
+                "locked": lock_locked,
+                "label": lock_state,
+                "meta": lock_meta,
+            },
+            "opencode_available": bool(shutil.which("opencode")),
+            "projects": proj_list,
+        }
+        print(json.dumps(payload, indent=2))
+        return
 
     if args.compact:
         if not projects:
@@ -953,6 +1009,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("status", help="Show MCP/ngrok health, RAM build lock, and all projects/worktrees")
     sp.add_argument("project", nargs="?", help="Optional single project filter")
     sp.add_argument("--compact", action="store_true", help="2-line output for agy-status integration")
+    sp.add_argument("--json", action="store_true", help="Machine-readable JSON output for companion apps/scripts")
     sp.set_defaults(func=cmd_status)
 
     sp = sub.add_parser("doctor", help="Audit environment, locks, permissions, and worktrees")
